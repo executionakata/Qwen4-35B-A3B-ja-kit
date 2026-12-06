@@ -1,4 +1,4 @@
-# qwen4-ja-kit（日本語ガイド）
+# Qwen4-35B-A3B-ja-kit（日本語ガイド）
 
 [English README](README.md)
 
@@ -38,6 +38,11 @@
 
 ## クイックスタート
 
+```bash
+git clone https://github.com/executionakata/Qwen4-35B-A3B-ja-kit.git
+cd Qwen4-35B-A3B-ja-kit
+```
+
 ### 1. 日本語向け `logit_bias` リストを生成
 
 `--source` に `vocab.json`、`tokenizer.json`、または GGUF シャード1のいずれかを指定します（Python 標準ライブラリのみで動作）：
@@ -64,7 +69,7 @@ python ban/generate_ban_list.py \
 
 1. Strata リポジトリへパッチを適用：
    ```bash
-   git -C /path/to/Strata apply /path/to/qwen4-ja-kit/patches/strata/default_logit_bias_file.patch
+   git -C /path/to/Strata apply /path/to/Qwen4-35B-A3B-ja-kit/patches/strata/default_logit_bias_file.patch
    ```
 2. `configs/strata_sampling_example.json` を参考に、`--ple-gguf`（`Q8_0` PLE）、`--control-vector-scaled`（`cvec/qwen4_ja_project_gs.gguf:0.8`, L34..38, `project`, `per-layer`）、`sampling.logit_bias_file` を設定します。
 3. **`sampling` 内で `temperature` / `top_p` / `top_k` / `min_p` を上書きしない**ことで、Strata が Qwen4-35B-A3B 公式モデルカード推奨値を自動適用します。

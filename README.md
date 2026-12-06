@@ -1,4 +1,4 @@
-# qwen4-ja-kit
+# Qwen4-35B-A3B-ja-kit
 
 [日本語版 README はこちら (README.ja.md)](README.ja.md)
 
@@ -37,6 +37,11 @@ Across a **5-condition × 10-run (50-run)** real-world multi-file Python/ML/risk
 | `configs/strata_sampling_example.json` | Sanitized Strata config snippet combining `Q8_0 PLE`, `CVEC L34..38`, official `Loop.safetensors`, `ja-strict`, and official model-card sampling. |
 
 ## Quick Start
+
+```bash
+git clone https://github.com/executionakata/Qwen4-35B-A3B-ja-kit.git
+cd Qwen4-35B-A3B-ja-kit
+```
 
 ### 1. Generate the Qwen4 Japanese `logit_bias` Table
 
@@ -77,7 +82,7 @@ Category breakdown (`50,822` hard bans on Qwen4-35B-A3B):
 
 1. Apply the config-default `logit_bias_file` patch inside your Strata checkout:
    ```bash
-   git -C /path/to/Strata apply /path/to/qwen4-ja-kit/patches/strata/default_logit_bias_file.patch
+   git -C /path/to/Strata apply /path/to/Qwen4-35B-A3B-ja-kit/patches/strata/default_logit_bias_file.patch
    ```
 2. Pair your `UD-Q4_K_S` or `UD-Q4_K_XL` trunk with the official `Q8_0` PLE shard (`--ple-gguf Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf`).
 3. Add `cvec/qwen4_ja_project_gs.gguf` (`--control-vector-scaled ...:0.8 --control-vector-layer-range 34 38 --cvec-mode project --cvec-dir per-layer`) and the `sampling` block from `configs/strata_sampling_example.json`.

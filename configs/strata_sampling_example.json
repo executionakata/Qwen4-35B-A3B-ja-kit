@@ -4,7 +4,7 @@
     "--ple-gguf",
     "/path/to/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
     "--control-vector-scaled",
-    "/path/to/qwen4-ja-kit/cvec/qwen4_ja_project_gs.gguf:0.8",
+    "/path/to/Qwen4-35B-A3B-ja-kit/cvec/qwen4_ja_project_gs.gguf:0.8",
     "--control-vector-layer-range",
     "34",
     "38",
