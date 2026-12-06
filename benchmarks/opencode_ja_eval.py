@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""OpenCode & Browser Japanese Quality / Language-Mixing Evaluation Harness.
+
+Calls any OpenAI-compatible endpoint (Strata / llama.cpp / vLLM / SGLang) and computes:
+  - Non-JIS Hanzi (Simplified Chinese) character count & rate
+  - Rare JIS-2 simplified variant count (无/个/从/气)
+  - Cyrillic character count (e.g. автор)
+  - Hangul character count
+  - Chinese grammar/phrase leakage hits (有的/好的/这是/对于/批量/在る/大的な etc.)
+  - Unnatural English code-switching hits inside Japanese prose (e.g. whether らへん, probable, BUT )
+  - Technical term retention rate (Suite C)
+  - Regression anchor check (Suite R)
+  - Throughput (tok/s) and average generated token count
+
+Zero external dependencies (Python standard library only).
+License: Apache-2.0
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ban"))
+import generate_ban_list as gbl  # noqa: E402
+
+ZH_GRAMMAR_PATTERNS = [
+    r"有的",
+    r"好的",
+    r"批量",
+    r"这是",
+    r"对于",
+    r"啥",
+    r"在る",
+    r"大的な",
+    r"深入的",
+    r"或いも",
+    r"不是",
+    r"可以",
+    r"但是",
+    r"如果",
+    r"或者",
+    r"而且",
+    r"然后",
+    r"比如",
+    r"并且",
+    r"即使",
+    r"只要",
+    r"只有",
+    r"只是",
+    r"就是",
+    r"也是",
+    r"都是",
+    r"并非",
+    r"知道",
+    r"有些",
+    r"很多",
+    r"很少",
+    r"不管",
+    r"除了",
+    r"以及",
+    r"特征",
+    r"仍以",
+    r"仍是",
+    r"仍然",
+    r"已是",
+    r"而非",
+    r"原因是",
+    r"不会被",
+    r"也只有",
+    r"最后",
+    r"以后",
+    r"背后",
+    r"几何",
+    r"几乎",
+    r"看不",
+    r"需要的",
+    r"硬編碼",
+]
+ZH_GRAMMAR_RE = re.compile("|".join(ZH_GRAMMAR_PATTERNS))
+
+# English prose words that indicate unnatural code-switching when embedded in Japanese sentences
+# (deliberately excludes programming keywords, CLI tools, flags, and technical nouns).
+UNNATURAL_EN_PROSE_RE = re.compile(
+    r"(?<![A-Za-z0-9_/`.-])"
+    r"(?:whether|probable|pessimistic|optimistic|therefore|however|although|because|actually|basically|maybe|probably|simply|certainly|unfortunately|definitely)"
+    r"(?![A-Za-z0-9_/`.-])",
+    re.IGNORECASE,
+)
+
+# Strip fenced code blocks and inline backticks when scoring Japanese prose quality
+FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+
+def score_response(
+    text: str,
+    *,
+    required_terms: Optional[List[str]] = None,
+    expected_any: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    prose = INLINE_CODE_RE.sub(" ", FENCED_CODE_RE.sub(" ", text))
+
+    non_jis_chars: List[str] = []
+    jis2_simp_chars: List[str] = []
+    cyrillic_chars: List[str] = []
+    hangul_chars: List[str] = []
+    han_total = 0
+
+    for ch in text:
+        c = gbl.classify_char(ch)
+        if c == "jis_han":
+            han_total += 1
+        elif c == "non_jis_han":
+            han_total += 1
+            non_jis_chars.append(ch)
+        elif c == "jis2_simplified_variants":
+            han_total += 1
+            jis2_simp_chars.append(ch)
+        elif c == "cyrillic":
+            cyrillic_chars.append(ch)
+        elif c == "hangul":
+            hangul_chars.append(ch)
+
+    zh_hits = ZH_GRAMMAR_RE.findall(prose)
+    en_prose_hits = UNNATURAL_EN_PROSE_RE.findall(prose)
+
+    retention = None
+    missing_terms: List[str] = []
+    if required_terms:
+        missing_terms = [t for t in required_terms if t not in text]
+        retention = (len(required_terms) - len(missing_terms)) / len(required_terms)
+
+    regression_hit = None
+    if expected_any:
+        regression_hit = any(ans in text for ans in expected_any)
+
+    return {
+        "char_len": len(text),
+        "han_total": han_total,
+        "non_jis_han_count": len(non_jis_chars),
+        "non_jis_han_chars": sorted(set(non_jis_chars)),
+        "jis2_simplified_count": len(jis2_simp_chars),
+        "jis2_simplified_chars": sorted(set(jis2_simp_chars)),
+        "cyrillic_count": len(cyrillic_chars),
+        "cyrillic_chars": sorted(set(cyrillic_chars)),
+        "hangul_count": len(hangul_chars),
+        "zh_grammar_hits": zh_hits,
+        "unnatural_en_prose_hits": en_prose_hits,
+        "tech_term_retention": retention,
+        "missing_terms": missing_terms,
+        "regression_hit": regression_hit,
+    }
+
+
+def call_chat_completion(
+    base_url: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    *,
+    api_key: Optional[str] = None,
+    temperature: float = 0.0,
+    top_p: float = 0.95,
+    min_p: Optional[float] = None,
+    repeat_penalty: Optional[float] = None,
+    max_tokens: int = 1024,
+    seed: Optional[int] = None,
+    logit_bias: Optional[Dict[str, float]] = None,
+    reasoning_effort: Optional[str] = None,
+    timeout: int = 300,
+) -> Dict[str, Any]:
+    base = base_url.rstrip("/")
+    url = base + "/chat/completions" if base.endswith("/v1") else base + "/v1/chat/completions"
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if seed is not None:
+        payload["seed"] = seed
+    if min_p is not None:
+        payload["min_p"] = min_p
+    if repeat_penalty is not None:
+        payload["repetition_penalty"] = repeat_penalty
+    if logit_bias is not None:
+        payload["logit_bias"] = logit_bias
+    if reasoning_effort is not None and reasoning_effort != "default":
+        payload["reasoning_effort"] = reasoning_effort
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    t0 = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8")
+    wall_s = time.perf_counter() - t0
+    body = json.loads(raw)
+    choice = body["choices"][0]
+    msg = choice.get("message", {})
+    content = msg.get("content") or ""
+    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+    usage = body.get("usage") or {}
+    return {
+        "content": content,
+        "reasoning": reasoning,
+        "finish_reason": choice.get("finish_reason"),
+        "usage": usage,
+        "wall_s": round(wall_s, 3),
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Run OpenCode/Browser Japanese benchmark against an OpenAI-compatible server.")
+    ap.add_argument("--base-url", default="http://127.0.0.1:8080")
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--api-key", default=None)
+    ap.add_argument("--prompts", type=Path, default=ROOT / "benchmarks" / "prompts_v1.json")
+    ap.add_argument("--suites", default="all", help="Comma-separated suite names or 'all'")
+    ap.add_argument("--temperature", type=float, default=0.6)
+    ap.add_argument("--top-p", type=float, default=0.95)
+    ap.add_argument("--min-p", type=float, default=None)
+    ap.add_argument("--repeat-penalty", type=float, default=None)
+    ap.add_argument("--max-tokens", type=int, default=1024)
+    ap.add_argument("--seed", type=int, default=None, help="Optional fixed RNG seed for reproducible A/B runs")
+    ap.add_argument("--reasoning-effort", default="low")
+    ap.add_argument("--logit-bias-file", type=Path, default=None, help="Optional path to logit_bias.json")
+    ap.add_argument(
+        "--disable-server-ban",
+        action="store_true",
+        help="Explicitly send logit_bias={} to bypass a server-configured default ban list (for A/B baselines)",
+    )
+    ap.add_argument("--out", required=True, type=Path, help="Output JSON report path")
+    args = ap.parse_args()
+
+    suite_data = json.loads(args.prompts.read_text(encoding="utf-8"))["suites"]
+    selected = list(suite_data.keys()) if args.suites == "all" else [s.strip() for s in args.suites.split(",") if s.strip()]
+    logit_bias: Optional[Dict[str, float]] = None
+    if args.disable_server_ban:
+        logit_bias = {}
+    elif args.logit_bias_file is not None:
+        logit_bias = json.loads(args.logit_bias_file.read_text(encoding="utf-8"))
+
+    records: List[Dict[str, Any]] = []
+    suite_summary: Dict[str, Any] = {}
+
+    for sname in selected:
+        items = suite_data[sname]
+        s_non_jis = s_jis2 = s_cyr = s_han = s_zh = s_en = 0
+        s_ret: List[float] = []
+        s_reg: List[bool] = []
+        for item in items:
+            msgs = []
+            if item.get("system"):
+                msgs.append({"role": "system", "content": item["system"]})
+            msgs.extend(item["messages"])
+            print(f"[{sname}] running {item['id']}...", flush=True)
+            res = call_chat_completion(
+                args.base_url,
+                args.model,
+                msgs,
+                api_key=args.api_key,
+                temperature=args.temperature,
+                top_p=args.top_p,
+                min_p=args.min_p,
+                repeat_penalty=args.repeat_penalty,
+                max_tokens=args.max_tokens,
+                seed=args.seed,
+                logit_bias=logit_bias,
+                reasoning_effort=args.reasoning_effort,
+            )
+            sc = score_response(
+                res["content"],
+                required_terms=item.get("required_terms"),
+                expected_any=item.get("expected_any"),
+            )
+            s_non_jis += sc["non_jis_han_count"]
+            s_jis2 += sc["jis2_simplified_count"]
+            s_cyr += sc["cyrillic_count"]
+            s_han += sc["hangul_count"]
+            s_zh += len(sc["zh_grammar_hits"])
+            s_en += len(sc["unnatural_en_prose_hits"])
+            if sc["tech_term_retention"] is not None:
+                s_ret.append(sc["tech_term_retention"])
+            if sc["regression_hit"] is not None:
+                s_reg.append(sc["regression_hit"])
+            records.append({"suite": sname, "id": item["id"], "response": res, "score": sc})
+
+        suite_summary[sname] = {
+            "count": len(items),
+            "non_jis_han_total": s_non_jis,
+            "jis2_simplified_total": s_jis2,
+            "cyrillic_total": s_cyr,
+            "hangul_total": s_han,
+            "zh_grammar_hits_total": s_zh,
+            "unnatural_en_prose_hits_total": s_en,
+            "tech_term_retention_avg": round(sum(s_ret) / len(s_ret), 4) if s_ret else None,
+            "regression_pass_rate": round(sum(1 for x in s_reg if x) / len(s_reg), 4) if s_reg else None,
+        }
+
+    report = {
+        "config": {
+            "base_url": args.base_url,
+            "model": args.model,
+            "temperature": args.temperature,
+            "top_p": args.top_p,
+            "min_p": args.min_p,
+            "repeat_penalty": args.repeat_penalty,
+            "max_tokens": args.max_tokens,
+            "seed": args.seed,
+            "reasoning_effort": args.reasoning_effort,
+            "disable_server_ban": args.disable_server_ban,
+            "logit_bias_count": len(logit_bias) if logit_bias else 0,
+        },
+        "suite_summary": suite_summary,
+        "records": records,
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(suite_summary, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

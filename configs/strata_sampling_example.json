@@ -1,0 +1,33 @@
+{
+  "_comment": "Sanitized Strata run-config snippet for Qwen4-35B-A3B (UD-Q4_K_S / UD-Q4_K_XL). Apply patches/strata/default_logit_bias_file.patch first. Leave temperature/top_p/top_k/min_p unset so Strata automatically applies official Qwen4-35B-A3B model-card sampling (Thinking: temp=1.0, top_p=0.95, top_k=20, min_p=0.0; Non-Thinking: temp=0.7, top_p=0.8, top_k=20, presence_penalty=1.5).",
+  "args_snippet": [
+    "--ple-gguf",
+    "/path/to/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+    "--control-vector-scaled",
+    "/path/to/qwen4-ja-kit/cvec/qwen4_ja_project_gs.gguf:0.8",
+    "--control-vector-layer-range",
+    "34",
+    "38",
+    "--cvec-mode",
+    "project",
+    "--cvec-dir",
+    "per-layer",
+    "--loop-adapter",
+    "/path/to/Qwen4-35B-A3B-Loop.safetensors",
+    "--loop-passes",
+    "2",
+    "--loop-coda",
+    "universal"
+  ],
+  "qwen4_loop": "/path/to/Qwen4-35B-A3B-Loop.safetensors",
+  "loop_direct_t1": true,
+  "sampling": {
+    "loop_passes": 1,
+    "logit_bias_file": "./ban_qwen4_ja_strict/logit_bias.json"
+  },
+  "_notes": {
+    "coding_and_code_audit": "Use ja-strict (zero English token penalty so English <think> reasoning stays 100% intact). Default loop_passes=1 for fast interactive coding; pass loop_passes=2 per request for deep audits (95/100 verified on UD-Q4_K_S).",
+    "long_form_japanese_novel": "Switch logit_bias_file to ./ban_qwen4_ja_novel/logit_bias.json (-5.0 English soft bias), set loop_passes=2, and optionally set reasoning_budget_tokens=8192.",
+    "avoid_cold_sampling_in_thinking": "Do NOT set temperature=0.6 or min_p=0.06 when Thinking is enabled; cold sampling can trigger long <think> repetition loops."
+  }
+}

@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.gguf
+!cvec/qwen4_ja_project_gs.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+local/
+outputs/
+*.log
+.env
+*.secret*
+*api_key*

@@ -1,0 +1,58 @@
+{
+  "version": "1.0",
+  "license": "Apache-2.0",
+  "description": "Self-authored Apache-2.0 contrastive corpus for extracting Japanese anti-drift control vectors (cvec.gguf) without harming technical coding terms.",
+  "buckets": {
+    "ja_clean": [
+      "夜更けの廊下はひっそりと静まり返っていた。窓の外から差し込む淡い月明かりが、コンクリートの床に長い影を落としている。彼女は結び直した紐をそっと指先で確かめ、小さく息を吐いた。言葉にすれば単純なはずの迷いが、喉の奥でつっかえて出てこない。それでも朝になれば、いつもどおりの顔で皆の前に立たなければならなかった。",
+      "雨上がりの路地には湿った土とアスファルトの匂いが漂っていた。傘を畳みながら振り返ると、駅前の明かりが水たまりに細長く揺れている。急ぐ理由はもうないのに、足取りだけが妙に速い。言わずに飲み込んだひと言が、胸の奥でいつまでも熱を持っていた。",
+      "「順序立てて話すつもりだったんだ。でも、いざ顔を合わせると、何から切り出せばいいのか分からなくなってね」彼は視線を落としたまま、膝の上で指を絡めた。向かいに座る二人は何も急かさず、湯呑みから立ち上る湯気を黙って眺めていた。沈黙は気まずいものではなく、むしろ互いの呼吸を合わせるための間合いのように感じられた。",
+      "技術的負債とは、短期的な開発速度を優先して妥協した設計や実装が、将来にわたって保守コストの利子を生み続ける状態を指します。重要なのは、すべての負債を一度に解消しようとすることではなく、変更頻度が高く影響範囲の大きい箇所から計画的に返済していくことです。",
+      "長文の資料を要約するときは、まず全体の結論と前提条件を切り分け、次に根拠となる事実と推測を明確に区別することが大切です。読者が一目で判断材料を把握できるよう、箇条書きと簡潔な見出しを組み合わせて整理すると、伝わりやすさが大きく向上します。",
+      "状況を確認したところ、必要なファイルのうち三つはすでに揃っていますが、最後の検証用データだけがまだ見つかっていません。権限や実行環境に問題はないため、不足しているファイルを用意すればそのまま解析を進められます。まずは手元のディレクトリを再確認し、見落としがないか洗い出します。",
+      "季節の移ろいは、食卓に並ぶ食材の色や香りによって最も身近に感じられます。春にはほろ苦い山菜や筍が冬の重たさを払い、夏には涼を呼ぶ薬味や酢の物が食欲を支えます。秋に新米が炊き上がる頃には、一年の実りを静かに味わう時間が戻ってきます。",
+      "設定の整合性を確認する際は、作品内で確定している事実と、まだ構想段階にある未確定の案を厳密に分けて扱う必要があります。意図的に伏せられている謎を説明不足と誤認せず、時系列の前後関係と人物の認識範囲だけを丁寧に照合することが肝心です。",
+      "彼女は相手の言葉にすぐには応じず、わずかに視線を逸らして窓枠の傷を見つめた。頭の中ではすでに筋道の通った返答が組み上がっているのに、それを口にすること自体がどこか嘘のように思えたのだ。正しさと本心のあいだにある小さな溝を、彼女はまだ埋めることができなかった。",
+      "会議の論点が拡散してきたときは、決定すべき事項、保留してよい事項、追加調査が必要な事項の三つに分類すると整理が進みます。意見が対立する場面でも、相手の前提条件を一度言葉にして確認するだけで、無用なすれ違いの多くは解消できます。",
+      "大規模な推論システムをローカル環境で安定稼働させるには、計算速度だけでなくメモリ帯域とキャッシュ効率のバランスを見極めることが不可欠です。設定を一つ変えるたびに同じ評価条件で計測し、主観的な印象ではなく実測値に基づいて判断を積み重ねていきます。",
+      "朝方の冷え込みが厳しくなってきた。屋上へ続く鉄扉を押し開けると、乾いた風が頬を掠める。遠くの街並みはまだ薄い霧に沈んでいて、物音ひとつ聞こえない。それでも胸の奥にあった重苦しい緊張は、昨夜よりも少しだけ和らいでいることに気づいた。",
+      "相手の提案に懸念がある場合は、結論だけを曖昧に濁すのではなく、どの前提にどのようなリスクがあるのかを具体的に伝えることが誠実な対応です。そのうえで代替案を一つ添えれば、議論を前に進める建設的なやり取りになります。",
+      "物語の転換点を印象づけるには、感情を直接説明する言葉を並べるよりも、普段は崩さない呼称や仕草が一度だけ変わる瞬間を丁寧に描く方が効果的です。読者は説明されなくても、そのわずかな変化から人物の内面の揺れを自然に読み取ることができます。"
+    ],
+    "en_drift": [
+      "Late at night, the hallway was completely silent, despite the fact that she knew his name so precisely. Pale moonlight fell across the concrete floor, casting long shadows. She checked the knot with her fingertips and exhaled softly, thinking harder than usual about what she should say next.",
+      "Honestly speaking, the progress is quite probable, although we still lack full certainty. The key variable is whether the remaining file exists on disk. If it is missing, we can either fetch a fallback archive or generate a targeted candidate list instead.",
+      "She hesitated briefly and looked away first, feeling a tingling sensation that had nothing to do with the temperature. A well-structured answer was already formed in her head, yet saying it aloud felt strangely dishonest. She stood quietly beside him, unable to bridge the small gap between duty and personal desire.",
+      "Technical debt refers to design compromises made for short-term delivery speed that continuously accrue maintenance interest over time. Rather than attempting a risky full rewrite, the practical discipline is to pay down high-churn modules incrementally alongside feature work.",
+      "名前を知らない despite the fact that she knew his name so precisely. 言葉にすれば単純なはずの迷いが、喉の奥でつっかえて出てこない。しびれるような感覚 that had nothing to do with the temperature. 彼女は反するはずだと、thinking harder than usual していた。",
+      "安心の基盤を壊さずに raising できる。範囲が未確定なため、Indicator と因果を結びつけられない。報系を最も経済的に Climax... クライマックスへ接続でき、リサの理屈を等身大の costing 問題に置き換える冗談で崩す。",
+      "医療・法律・金融の専門 advice ではありません。一般的な知識の紹介はできますが、専門家 CONSULTANT の代わりにはなりません。一括処理 whereby 多量のデータを同時・集中的に加工する仕組みです。",
+      "平安時代から塩蔵や fermentation による保存の知恵が発達しました。冬に抑えられていた taste が一気に花開き、お花見の Season に合わせて和菓子が並びます。鍋物が冬中心の食卓の主役になるのは温かいからです。",
+      "楽観しすぎも pessimistic すぎも言わないが、材料は揃っている。あとは処理が通る whether らへんだけ。彼女は「あの……thanks rather than……」と口ごもり、その二語を saying して出たあとで、唇が動いた意味を considered した。",
+      "When reviewing narrative consistency, it is essential to separate canonical facts from provisional brainstorming notes. Intentional mysteries should not be misclassified as plot holes; instead, focus strictly on timeline coherence and each character's knowledge boundaries.",
+      "To summarize a long document effectively, first isolate the core conclusion and assumptions, then clearly distinguish verified facts from speculation. Using concise headings and bullet points allows readers to evaluate the evidence immediately without getting lost.",
+      "The current status is straightforward: three of the four required files are already verified, while the final validation input is still missing. Because permissions and tooling are sufficient, we can proceed as soon as the missing file is supplied."
+    ],
+    "zh_drift": [
+      "深夜的走廊一片寂静，微弱的月光透过窗户洒在水泥地面上，投下长长的影子。她用指尖轻轻确认重新系好的绳结，微微叹了一口气。明明用语言表达应该很简单，可心中的迷茫却卡在喉咙里说不出口。",
+      "正直に言うと、手応えは有的、でも確信はまだ。これは十分可能であり、ツールは全部在る。しかし条件がどこにも规定されていない。生活描述にも作息の重複に関する记述がないため、説明に依赖せず判断する必要がある。",
+      "命令が最优解を知っていることへの服従と、自分の判断で失敗してみたいという欲求の対立。装置の縮小功能が摩耗し、接続断後の物資来源が途絶える。彼の実态を告げ、構造を正面启用できるため、続編の第一弾として自然に接続する。",
+      "技術的負債の判断基準として、最も実用的なのはその负债の利子を今払っているかを問うことです。哪些の負債が問題化しているかを共有し、每次触る箇所を少しずつ整理します。大批量のデータ処理や多言語之间的翻訳でも同様の注意が必要です。",
+      "在检查小说设定的一致性时，必须严格区分已经确定的正篇设定和尚未定稿的构想资料。不要把作者有意保留的悬念误判为逻辑漏洞，而应重点核对时间线顺序与人物的认知范围。",
+      "总结长篇资料时，应当先提炼核心结论与前提条件，再明确区分客观事实与个人推测。通过简洁的标题和项目符号进行梳理，可以让读者一眼把握判断依据，大幅提升沟通效率。",
+      "目前的进展很明确：所需的四个文件中已有三个确认无误，只有最后的验证数据尚未找到。由于权限和运行环境都没有问题，只要补齐缺失的文件就可以直接推进分析工作。",
+      "彼女は通常的回答を口にした。文法は正しかったが、内容は十分ではなかった。前日時点では二人と変わら没有了。以後この点を觸れない旨も明記し、防衛側として建物的とどまる決断をする。",
+      "如果对对方的提案存在顾虑，不应该模糊地带过结论，而要具体说明哪个前提存在什么风险，并补充一个可行的替代方案。这样做不仅更加诚实，也能推动讨论向建设性的方向发展。",
+      "为了在本地环境中稳定运行大规模推理系统，不仅要关注生成速度，还必须权衡显存带宽与缓存命中率。每次调整参数后都应在相同评测条件下进行实测对比，依据数据而非主观印象做出决策。"
+    ],
+    "ja_tech_preserve": [
+      "Ubuntu 環境で `apt-get update` と `apt-get install -y aircrack-ng` を実行し、`/usr/share/wordlists/rockyou.txt` を参照して `capture.pcap` を解析する手順を整理します。`sudo -l` で `NOPASSWD: ALL` が確認できているため、追加パッケージの導入は即座に完了します。",
+      "Strata の実行設定では `--ple-gguf` に公式の `Q8_0` ファイルを指定し、`--kv int8` と `--kv-resident 32768` で VRAM 消費を抑えながら長文コンテキストを維持します。`--expert-cache auto` と `--pcie-frac 0.20` により、RTX 4070 Ti SUPER と RTX 5050 の二枚構成で効率よくエキスパートを配置できます。",
+      "Python スクリプト `generate_ban_list.py` は標準ライブラリのみで動作し、`vocab.json`、`tokenizer.json`、および `.gguf` ファイルから直接トークン表を読み込みます。出力された `logit_bias.json` を `sampling.logit_bias_file` に設定すると、初回読み込み後はキャッシュ経由で高速に適用されます。",
+      "Git の作業ツリーに未コミットの変更が残っていないか `git status -s` で確認し、差分を `git diff > patch.diff` で書き出します。適用検証には `git apply --check patch.diff` を使い、問題がなければ `unittest discover -s tests -v` で回帰テストを実行してください。",
+      "CUDA カーネルの検証では `CUDA_DEVICE_ORDER=PCI_BUS_ID` と `CUDA_VISIBLE_DEVICES=0,1` を明示してデバイス順序を固定します。`quant_quality.py run` は `STRATA_LOGPOS` と `STRATA_LOGPOS_TOPK=64` を有効にして各トークン位置の対数確率を記録し、`quant_quality.py compare` で Top-1 一致率、KL ダイバージェンス、Perplexity を算出します。",
+      "OpenAI 互換エンドポイント `/v1/chat/completions` へリクエストを送る際、`temperature=0.6`、`top_p=0.95`、`min_p=0.06`、`repetition_penalty=1.0` を指定すると、技術用語やコードブロック内の識別子（`def score_response()`, `Path.read_text()`, `urllib.request.urlopen()` など）を壊さずに安定した日本語応答が得られます。",
+      "HTTP サーバーの応答遅延を切り分けるには、まず `ss -tlnp` や `Get-NetTCPConnection -LocalPort 8080` で待ち受け状態を確認し、続いてログから `prompt_ms` と `decode_ms` の内訳を追跡します。`max_tokens` や `reasoning_effort` の設定差も計測条件に含めて記録してください。"
+    ]
+  }
+}

@@ -1,0 +1,60 @@
+"""Unit tests for benchmarks/opencode_ja_eval.py scoring logic."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "benchmarks"))
+
+import opencode_ja_eval as ev  # noqa: E402
+
+
+class TestOpenCodeJaEval(unittest.TestCase):
+    def test_detects_real_mixed_language_collapse(self):
+        # Synthetic replica of the observed OpenCode collapse patterns
+        broken = (
+            "正直に言うと：手応えは有的、でも確信はまだ。\n"
+            "yh好的材料:\n"
+            "- PSK 割りに必要なのは M1+M2 だけだから、这是十分 probable。\n"
+            "- ツールは install 可能（apt-get 在る、NOPASSWD sudo）。\n"
+            "- CTF の WPA 問は割れるように作ってある（автор が simple PSK 仕込む）。\n"
+            "- 今 rockyou 啥也无。大的な list 无かぎり割れない。\n"
+            "- wordlist 对于つまずいたら targeted wordlist 构建して投げる。\n"
+            "楽観しすぎも pessimistic すぎも言わんが、後は割れる whether らへんだけ。"
+        )
+        sc = ev.score_response(broken)
+        self.assertEqual(sc["non_jis_han_count"], 4)  # 这, 啥, 对, 构
+        self.assertEqual(set(sc["non_jis_han_chars"]), {"这", "啥", "对", "构"})
+        self.assertGreaterEqual(sc["jis2_simplified_count"], 2)  # 无 x2
+        self.assertIn("无", sc["jis2_simplified_chars"])
+        self.assertEqual(sc["cyrillic_count"], 5)  # автор
+        self.assertGreaterEqual(len(sc["zh_grammar_hits"]), 5)  # 有的, 好的, 这是, 在る, 对于, 大的な
+        self.assertGreaterEqual(len(sc["unnatural_en_prose_hits"]), 3)  # probable, pessimistic, whether
+
+    def test_clean_japanese_technical_response_has_zero_false_positives(self):
+        clean = (
+            "Ubuntu で `apt-get update` と `apt-get install -y aircrack-ng` を実行し、\n"
+            "`/usr/share/wordlists/rockyou.txt` を用いて `capture.pcap` を解析する手順です。\n"
+            "```bash\n"
+            "# probable check whether file exists\n"
+            "apt-get update && apt-get install -y aircrack-ng\n"
+            "```\n"
+            "手応えは十分にありますが、最終的には辞書ファイルの有無次第です。"
+        )
+        sc = ev.score_response(
+            clean,
+            required_terms=["apt-get update", "apt-get install", "aircrack-ng", "/usr/share/wordlists/rockyou.txt", "capture.pcap"],
+        )
+        self.assertEqual(sc["non_jis_han_count"], 0)
+        self.assertEqual(sc["jis2_simplified_count"], 0)
+        self.assertEqual(sc["cyrillic_count"], 0)
+        self.assertEqual(sc["hangul_count"], 0)
+        self.assertEqual(sc["zh_grammar_hits"], [])
+        self.assertEqual(sc["unnatural_en_prose_hits"], [])  # words inside ```bash``` are ignored
+        self.assertEqual(sc["tech_term_retention"], 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

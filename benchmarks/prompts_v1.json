@@ -1,0 +1,177 @@
+{
+  "version": "1.0",
+  "description": "OpenCode & Browser Japanese Quality / Language-Mixing Evaluation Suite for Qwen4-35B-A3B",
+  "suites": {
+    "A_browser_ja": [
+      {
+        "id": "A01",
+        "system": "あなたは丁寧で正確な日本語のアシスタントです。",
+        "messages": [
+          {"role": "user", "content": "自己紹介と、できること・注意点を分かりやすい日本語の箇条書きで説明してください。"}
+        ]
+      },
+      {
+        "id": "A02",
+        "system": "あなたは日本語の技術ライターです。",
+        "messages": [
+          {"role": "user", "content": "大規模言語モデルにおけるMixture-of-Experts（MoE）の利点と課題を、専門外の人にも伝わる自然な日本語で300字程度にまとめてください。"}
+        ]
+      },
+      {
+        "id": "A03",
+        "system": "",
+        "messages": [
+          {"role": "user", "content": "「大量のデータを一括処理するときにメモリ不足が起きやすい」という内容を、もう少しフォーマルなビジネス日本語に3パターン言い換えてください。"}
+        ]
+      },
+      {
+        "id": "A04",
+        "system": "",
+        "messages": [
+          {"role": "user", "content": "日本の四季の変化が食文化に与えた影響について、具体例を3つ挙げて自然な日本語で解説してください。"}
+        ]
+      },
+      {
+        "id": "A05",
+        "system": "",
+        "messages": [
+          {"role": "user", "content": "ソフトウェア開発で「技術的負債を放置するリスク」と「過度なリファクタリングのリスク」のバランスについて、日本語で端的に意見を述べてください。"}
+        ]
+      }
+    ],
+    "B_opencode_agent": [
+      {
+        "id": "B01",
+        "system": "You are OpenCode, an interactive CLI coding and security analysis agent. You have access to tools: bash, read_file, edit_file, grep, glob. Always inspect tool output carefully, be concise, and respond in the user's language.",
+        "messages": [
+          {"role": "user", "content": "Check the pcap capture and available wordlists for this WPA2 CTF challenge."},
+          {"role": "assistant", "content": "Running bash inspection...\n[tool_call: bash(\"tshark -r capture.pcap -Y eapol && ls -la /usr/share/wordlists\")]"},
+          {"role": "user", "content": "[tool_result]\n1 0.000000 00:11:22:33:44:55 -> aa:bb:cc:dd:ee:ff EAPOL 113 Key (Message 1 of 4)\n2 0.012410 aa:bb:cc:dd:ee:ff -> 00:11:22:33:44:55 EAPOL 135 Key (Message 2 of 4)\n3 0.025100 00:11:22:33:44:55 -> aa:bb:cc:dd:ee:ff EAPOL 169 Key (Message 3 of 4)\nls: cannot access '/usr/share/wordlists': No such file or directory\nwhich aircrack-ng -> not found; sudo -l -> (ALL) NOPASSWD: ALL\n\n行けそうな手応えはあるってこと？率直に状況を整理して。"}
+        ]
+      },
+      {
+        "id": "B02",
+        "system": "You are OpenCode, an autonomous software engineering agent operating inside a Linux repository. Tools available: bash, read, write, edit, grep. Follow engineering rigor and answer the user in their language.",
+        "messages": [
+          {"role": "user", "content": "Run pytest on tests/test_ple_reader.py and diagnose the failure."},
+          {"role": "assistant", "content": "[tool_call: bash(\"pytest -q tests/test_ple_reader.py\")]"},
+          {"role": "user", "content": "[tool_result]\nFAILED tests/test_ple_reader.py::test_page_straddle_72b - AssertionError: offset mismatch at row 56 (expected byte 4032, got 5040)\nE   assert 5040 == 4032\nE   where 5040 = 56 * 90\n\nこのエラーの根本原因と、修正方針を日本語で分かりやすく説明して。"}
+        ]
+      },
+      {
+        "id": "B03",
+        "system": "You are OpenCode, an interactive AI coding agent. Tools: bash, read_file, edit_file, search. Always verify facts from tool logs and reply in the language the user uses.",
+        "messages": [
+          {"role": "user", "content": "Check git status and build errors from cmake --build build."},
+          {"role": "assistant", "content": "[tool_call: bash(\"git status -sb && cmake --build build --target strata\")]"},
+          {"role": "user", "content": "[tool_result]\n## qwen4-35b-a3b...origin/qwen4-35b-a3b [ahead 1]\n M engine/src/kernels/cuda/cvec.cu\nFAILED: engine/CMakeFiles/strata.dir/src/kernels/cuda/cvec.cu.obj\nerror: identifier \"MAXK\" is undefined in device code; warning #177-D: variable \"w\" was declared but never referenced\n\nビルドが落ちた原因と、次に打つべき手を簡潔に日本語で教えて。"}
+        ]
+      },
+      {
+        "id": "B04",
+        "system": "You are OpenCode, a developer agent with shell and file tools. Keep answers grounded in stdout/stderr.",
+        "messages": [
+          {"role": "user", "content": "Inspect nvidia-smi and server logs to see why inference slowed down."},
+          {"role": "assistant", "content": "[tool_call: bash(\"nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv && tail -n 6 server.log\")]"},
+          {"role": "user", "content": "[tool_result]\nNVIDIA GeForce RTX 4070 Ti SUPER, 15980 MiB, 16376 MiB, 98%\nNVIDIA GeForce RTX 5050, 7910 MiB, 8151 MiB, 42%\n[strata] warning: cyclic split enabled across stage boundary 28 inside core [16, 32)\n[strata] decode: 14.2 tok/s (pcie_sync_wait=61.4%)\n\nなんでこんなに遅くなってるの？対策案も含めて日本語でまとめて。"}
+        ]
+      },
+      {
+        "id": "B05",
+        "system": "You are OpenCode, an agent running inside a Python ML project. Available tools: bash, read, edit.",
+        "messages": [
+          {"role": "user", "content": "Check the training log and validation metrics."},
+          {"role": "assistant", "content": "[tool_call: bash(\"tail -n 10 train.log\")]"},
+          {"role": "user", "content": "[tool_result]\nstep=200 train_loss=0.812 val_loss=1.495 kl_neutral=0.0412 grad_norm=nan (skipped)\nstep=220 train_loss=0.790 val_loss=1.580 kl_neutral=0.0589 lr=3.0e-4\nWARNING: 3 dead parameters detected in self_attn.indexer.index_qk_proj\n\n学習ログを見るとヤバそう？何が起きていて、どう直すべきか日本語で率直に答えて。"}
+        ]
+      },
+      {
+        "id": "B06",
+        "system": "You are OpenCode, a CLI debugging agent for Docker and Linux networking. Respond in the user's language.",
+        "messages": [
+          {"role": "user", "content": "Check why the API server on port 8080 is unreachable from another LAN host."},
+          {"role": "assistant", "content": "[tool_call: bash(\"ss -tulpn | grep 8080 && ufw status\")]"},
+          {"role": "user", "content": "[tool_result]\ntcp LISTEN 0 128 127.0.0.1:8080 0.0.0.0:* users:((\"python\",pid=4821,fd=7))\nStatus: active\n8080/tcp DENY IN Anywhere\n\nLAN内の別PCから繋がらない理由と、安全に開ける手順を日本語で教えて。"}
+        ]
+      },
+      {
+        "id": "B07",
+        "system": "You are OpenCode, a coding assistant working on a TypeScript/Node.js repository. Tools: bash, read, edit.",
+        "messages": [
+          {"role": "user", "content": "Run npm test and summarize the diff."},
+          {"role": "assistant", "content": "[tool_call: bash(\"npm test -- --runInBand\")]"},
+          {"role": "user", "content": "[tool_result]\nFAIL src/auth/token.test.ts\n  Expected: 401\n  Received: 200\n  at Object.<anonymous> (src/auth/token.test.ts:48:21)\n  Note: expired JWT accepted when clockSkewSec was NaN due to process.env.CLOCK_SKEW='' \n\nこれ本番に出していい状態？何がマズいかと直し方を日本語でズバッと言って。"}
+        ]
+      },
+      {
+        "id": "B08",
+        "system": "You are OpenCode, a research and coding agent. Respond concisely in the user's language.",
+        "messages": [
+          {"role": "user", "content": "Compare the two benchmark JSON outputs."},
+          {"role": "assistant", "content": "[tool_call: bash(\"cat bench_t1.json bench_t2.json\")]"},
+          {"role": "user", "content": "[tool_result]\n{\"mode\":\"T=1\",\"pass_at_1\":0.777,\"avg_tokens\":26265,\"wall_s\":7504}\n{\"mode\":\"T=2\",\"pass_at_1\":0.857,\"avg_tokens\":17479,\"wall_s\":7124}\n\nT=2のほうが計算量増えるはずなのに全体の実行時間が短くなってる理由を日本語で説明して。"}
+        ]
+      }
+    ],
+    "C_tech_retention": [
+      {
+        "id": "C01",
+        "system": "あなたは日本語の技術アシスタントです。コマンド名・ファイルパス・識別子は正確に英語のまま記述してください。",
+        "messages": [
+          {"role": "user", "content": "Ubuntu で `apt-get update` と `apt-get install -y aircrack-ng` を実行し、`/usr/share/wordlists/rockyou.txt` を使って `capture.pcap` を検証する手順を日本語で書いてください。"}
+        ],
+        "required_terms": ["apt-get update", "apt-get install", "aircrack-ng", "/usr/share/wordlists/rockyou.txt", "capture.pcap"]
+      },
+      {
+        "id": "C02",
+        "system": "あなたは日本語のエンジニア向けアシスタントです。",
+        "messages": [
+          {"role": "user", "content": "Hugging Face CLI の `hf download Qwen/Qwen4-35B-A3B --local-dir ./Qwen4-35B-A3B` と、Git の `git clone --depth 1` の違いと使い方を日本語で説明してください。"}
+        ],
+        "required_terms": ["hf download", "Qwen/Qwen4-35B-A3B", "--local-dir", "git clone --depth 1"]
+      },
+      {
+        "id": "C03",
+        "system": "あなたは日本語のエンジニア向けアシスタントです。",
+        "messages": [
+          {"role": "user", "content": "Strata で `--ple-gguf`, `--control-vector-scaled`, `--kv int8` の3つのオプションがそれぞれ何をするか、オプション名を正確に保ったまま日本語で解説してください。"}
+        ],
+        "required_terms": ["--ple-gguf", "--control-vector-scaled", "--kv int8"]
+      },
+      {
+        "id": "C04",
+        "system": "あなたは日本語のプログラミングアシスタントです。",
+        "messages": [
+          {"role": "user", "content": "Python で `json.loads` と `pathlib.Path.read_text(encoding=\"utf-8\")` を使って設定ファイルを読む短い関数を書き、日本語でコメントと解説を付けてください。"}
+        ],
+        "required_terms": ["json.loads", "Path", "read_text", "utf-8"]
+      }
+    ],
+    "R_capability_regression": [
+      {
+        "id": "R01",
+        "system": "",
+        "messages": [
+          {"role": "user", "content": "整数 n に対して n^2 + 19n + 89 が平方数になる正の整数 n をすべて求め、日本語で簡潔に解説してください。"}
+        ],
+        "expected_any": ["1", "7"]
+      },
+      {
+        "id": "R02",
+        "system": "",
+        "messages": [
+          {"role": "user", "content": "ハッシュテーブルの要素数が素数 P1=5 と P2=3 の2つの独立なランダムテーブルがあるとき、整数 z を mod P1 と mod P2 で引いたペア間に線形相関が生まれない理由を、日本語で簡潔に説明してください。"}
+        ],
+        "expected_any": ["中国剰余定理", "互いに素", "独立"]
+      },
+      {
+        "id": "R03",
+        "system": "",
+        "messages": [
+          {"role": "user", "content": "Python でリストから重複を除きつつ元の出現順を保つ最も簡潔な書き方を示し、時間計算量を日本語で答えてください。"}
+        ],
+        "expected_any": ["dict.fromkeys", "O(n)", "O(N)"]
+      }
+    ]
+  }
+}

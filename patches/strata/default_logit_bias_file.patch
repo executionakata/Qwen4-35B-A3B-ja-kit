@@ -1,0 +1,86 @@
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index a8fad5e..de3a322 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -9949,9 +9949,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
+         # missing shard or a plugin would break the promise the flag makes.
+         env = child_env(cfg, offline=a.offline)
+         configure_batch_telemetry_env(env, cfg, a.batch_telemetry)
+-        sampling_defaults = sampling_defaults_from_config(cfg)
++        sampling_defaults = sampling_defaults_from_config(
++            cfg, config_path=a.config, vocab_size=len(getattr(tok, "tokens", ())) or None
++        )
+         if sampling_defaults:
+-            pretty = ", ".join(f"{k}={v}" for k, v in sampling_defaults.items())
++            pretty = ", ".join(
++                f"logit_bias=<{len(v)} tokens>" if k == "logit_bias" and isinstance(v, dict) else f"{k}={v}"
++                for k, v in sampling_defaults.items()
++            )
+             print(f"[strata] sampling defaults from the config: {pretty}", flush=True)
+         lazy = a.lazy or cfg.get("lazy_load") is True
+         for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
+diff --git a/terminal/serve/server_parts/http_api.py b/terminal/serve/server_parts/http_api.py
+index f092b06..7a8e45a 100644
+--- a/terminal/serve/server_parts/http_api.py
++++ b/terminal/serve/server_parts/http_api.py
+@@ -15,6 +15,7 @@ from strata_control import engine_component
+ from strata_control import reader_room
+ from strata_control import hipblaslt_tuning
+ 
++from serve import logit_bias as bias_api
+ from serve.server_parts.base import LOOPBACK_NAMES
+ 
+ 
+@@ -513,16 +514,19 @@ def apply_saved_tuning(cfg: dict, *, say=None) -> dict:
+         return cfg
+ 
+ 
+-def sampling_defaults_from_config(cfg: dict) -> dict:
++def sampling_defaults_from_config(cfg: dict, *, config_path: str | Path | None = None,
++                                  vocab_size: int | None = None) -> dict:
+     """The run config's optional `sampling` block: defaults for the sampling fields a request leaves out, so
+     a plain client gets configured sampling instead of greedy.  Supported: temperature, top_p, top_k, min_p,
+     presence_penalty, repetition_penalty (also written repeat_penalty), frequency_penalty, penalty_last_n (also
+-    repeat_last_n), seed.  The request's own fields
++    repeat_last_n), seed, logit_bias, logit_bias_file.  The request's own fields
+     always win - an explicit temperature=0 still means greedy, a field set to null falls back to the default.
+     A bad value refuses to start the server (a typo'd config should not quietly change sampling); unknown keys
+     are named at startup and ignored."""
+     out = {}
+     block = dict(cfg.get("sampling") or {})
++    if block.get("logit_bias") is not None and block.get("logit_bias_file") is not None:
++        raise SystemExit("[strata] config sampling: both 'logit_bias' and 'logit_bias_file' are set; keep one")
+     for alias, canon in SAMPLING_ALIASES.items():      # #1819: llama.cpp's names for the same two fields
+         if block.get(alias) is not None:
+             if block.get(canon) is not None:
+@@ -578,6 +582,30 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
+                 raise SystemExit(f"[strata] config sampling.experimental_speed_projection={value!r}: expected true or "
+                                  "false (the default for requests that leave it out, when the engine has the vector)")
+             out[key] = value
++        elif key == "logit_bias":
++            try:
++                normalized = bias_api.normalize(value, vocab_size)
++            except ValueError as e:
++                raise SystemExit(f"[strata] config sampling.logit_bias: {e}") from None
++            if normalized:
++                out["logit_bias"] = normalized
++        elif key == "logit_bias_file":
++            if not isinstance(value, str) or not value.strip():
++                raise SystemExit(f"[strata] config sampling.logit_bias_file={value!r}: expected a non-empty file path")
++            p = Path(value)
++            if not p.is_absolute():
++                base = Path(config_path).resolve().parent if config_path else Path(cfg.get("cwd") or ".")
++                p = (base / p).resolve()
++            try:
++                raw = json.loads(p.read_text(encoding="utf-8"))
++            except (OSError, ValueError) as e:
++                raise SystemExit(f"[strata] config sampling.logit_bias_file={str(p)!r}: cannot read JSON ({e})") from None
++            try:
++                normalized = bias_api.normalize(raw, vocab_size)
++            except ValueError as e:
++                raise SystemExit(f"[strata] config sampling.logit_bias_file={str(p)!r}: {e}") from None
++            if normalized:
++                out["logit_bias"] = normalized
+         else:
+             print(f"[strata] config sampling.{key}={value!r}: unknown key, ignored", flush=True)
+     return out
