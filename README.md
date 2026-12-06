@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B-ja-kit
 
-[日本語版 README はこちら (README.ja.md)](README.ja.md)
+[日本語版 README はこちら (README.ja.md)](README.ja.md) · **[Pre-built Artifacts on Hugging Face (`executionakata/Qwen4-35B-A3B-ja-kit`)](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)**
 
 Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage and maximize Japanese reasoning, coding, and creative writing quality for **Qwen4-35B-A3B** (and compatible Qwen-family tokenizers), with first-class support for **Strata**, **llama.cpp**, **Ollama**, **LM Studio**, **vLLM**, and any OpenAI-compatible server.
 
@@ -23,7 +23,7 @@ When running `Qwen/Qwen4-35B-A3B` in Japanese — especially inside coding agent
    - Required when you also want **soft penalties** (such as `ja-novel` `-5.0` English prose suppression for Japanese fiction) or per-request toggleability (`"logit_bias": {}`) without modifying any GGUF weights.
 
 > [!WARNING]
-> **Minimum Recommended Quantization (`UD-Q4_K_S` or higher)**: When applying this toolkit (`CVEC` + `ja-strict` / zeroed head, especially together with Thinking mode and official `Loop.safetensors`), use **`UD-Q4_K_S` or higher** (e.g., `UD-Q4_K_S`, `UD-Q4_K_XL`, `Q8_0`). On lower-precision quantizations below `UD-Q4_K_S` (such as `UD-IQ4_XS`), quantization noise can interact with steering/bias and trigger **runaway `<think>` repetition loops** on long prompts (in our 50-run ablation, `UD-IQ4_XS` looped on `loop_passes=2` even under official model-card sampling, whereas `UD-Q4_K_S` achieved **30/30 (100%)** clean completions with zero loops). Always use official Qwen4-35B-A3B model-card Thinking sampling (`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`).
+> **Minimum Recommended Quantization (`UD-Q4_K_S` or higher for Full Stack)**: When applying the full steering stack (`CVEC` + `ja-strict` / zeroed head + Thinking mode + official `Loop.safetensors`), use **`UD-Q4_K_S` or higher** (e.g., `UD-Q4_K_S`, `UD-Q4_K_XL`, `Q8_0`). On lower-precision quantizations below `UD-Q4_K_S` (such as `UD-IQ4_XS`), quantization noise can interact with `CVEC` / `Loop2` and trigger **runaway `<think>` repetition loops** on long prompts (in our 50-run ablation, `UD-IQ4_XS` looped on `loop_passes=2`, whereas `UD-Q4_K_S` achieved **30/30 (100%)** clean completions with zero loops). *(If you are on 24 GB VRAM using `UD-IQ4_XS` without `CVEC`/`Loop2`, applying `head_zero` **alone** leaves every unbanned logit bit-identical with `max |Δz| = 0.0`.)* Always use official Qwen4-35B-A3B model-card Thinking sampling (`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`).
 
 > [!CAUTION]
 > **Sampler Requirement for Zeroed `output.weight` Heads**: Exact zeroing sets banned logits to `z = 0.0` (never positive, zero sign-flip risk). Across 24 full-vocabulary float32 dumps (`code` / `docs` / `english` / `multilingual` / `agent` / `ja_novel`), we measured `min(z_(20)) = +7.33` and `min(z_(64)) = +5.85`, so **any `top_k <= 64` (including official `top_k=20`) gives exact `0.000000%` banned probability** (Strata always caps sampled candidates at `top_k <= 64`). However, on `llama.cpp` / Ollama / LM Studio, **do NOT set both `top_k=0` and `min_p=0.0`** — with both disabled, 50,822 rows at `z = 0.0` can accumulate up to `9.12%` residual softmax mass at low-confidence tokens (`mean 0.50%`). Always keep **`top_k=20` (official default)** or `min_p >= 0.01` enabled.
@@ -63,15 +63,22 @@ cd Qwen4-35B-A3B-ja-kit
 
 ### Option A (Recommended, Zero Overhead): Exact `output.weight` Row-Zeroing
 
-#### 1. Strata — Generate the 417 MB Standalone Head (No Strata Patch Needed!)
+#### 1. Strata — Use the 417 MB Standalone Head (No Strata Patch Needed!)
 
-Runs in ~4 seconds with zero external dependencies. The resulting `output-head-ja-strict-q6_k.gguf` works identically across Unsloth `UD-IQ4_XS`, `UD-Q4_K_S`, and `UD-Q4_K_XL`:
+Download pre-built [`strata/output-head-ja-strict-q6_k.gguf`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit) directly from Hugging Face, **or** generate it locally in ~4 seconds with zero external dependencies. The resulting `output-head-ja-strict-q6_k.gguf` works identically across Unsloth `UD-IQ4_XS`, `UD-Q4_K_S`, and `UD-Q4_K_XL`:
 
 ```bash
 python head/patch_lm_head_ja.py \
   --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
   --preset ja-strict \
   --extract-head-gguf ./output-head-ja-strict-q6_k.gguf
+
+# Need to keep Korean (Hangul) and Russian (Cyrillic) usable? Use --preset ja-zh-only (25,435 Chinese-only rows)
+# or add --keep-hangul / --keep-cyrillic to any preset!
+python head/patch_lm_head_ja.py \
+  --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
+  --preset ja-zh-only \
+  --extract-head-gguf ./output-head-ja-zh-only-q6_k.gguf
 
 # Optional integrity verification (confirms 50,822/50,822 banned rows are exact 0x00)
 python head/patch_lm_head_ja.py \
@@ -83,23 +90,27 @@ python head/patch_lm_head_ja.py \
 
 Then add `--native-head-gguf /path/to/output-head-ja-strict-q6_k.gguf` **after** `--native` in your Strata run config (see `configs/strata_native_head_example.json`), paired with `cvec/qwen4_ja_project_gs.gguf:0.8` (`L34..38`, `project`, `per-layer`) and `Q8_0` PLE.
 
-#### 2. llama.cpp / Ollama / LM Studio — Patch Any Qwen4 GGUF Directly
+#### 2. llama.cpp (`llama-server`) / Ollama / LM Studio — Direct GGUF Patch + Standard Control Vector
 
 ```bash
-# Stream-copy to a new patched GGUF (preserves every non-banned byte bit-identically)
+# 1. Stream-copy to a new patched GGUF (recommended: keeps original untouched, preserves all other bytes bit-identically)
 python head/patch_lm_head_ja.py \
   --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
   --preset ja-strict \
   --out /path/to/Qwen4-35B-A3B-UD-Q4_K_S-ja-strict-00001-of-00002.gguf
 
-# Or patch in-place (instant, zero extra disk space — back up first!)
-python head/patch_lm_head_ja.py \
-  --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
-  --preset ja-strict \
-  --in-place --yes-in-place
+# (Optional: use --preset ja-zh-only to block only 25,435 Chinese tokens while keeping Korean/Cyrillic,
+#  or --in-place --yes-in-place to edit in place without extra disk space.)
+
+# 2. Run in llama.cpp with official Thinking sampling + optional standard GGUF Control Vector:
+llama-server \
+  -m /path/to/Qwen4-35B-A3B-UD-Q4_K_S-ja-strict-00001-of-00002.gguf \
+  --control-vector-scaled cvec/qwen4_ja_project_gs.gguf 0.8 \
+  --control-vector-layer-range 34 38 \
+  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
 ```
 
-*(Note: For split GGUF sets, `output.weight` resides in shard 1 — e.g. `00001-of-00002.gguf`. Keep `top_k=20` or `min_p >= 0.01` enabled!)*
+*(Note: For split GGUF sets, `output.weight` resides in shard 1 — e.g. `00001-of-00002.gguf`. In Ollama / LM Studio, load the patched shard 1 alongside the original shard 2 and ensure `top_k=20` or `min_p >= 0.01` is enabled. Note that `llama.cpp` applies control vectors in `add` mode by default; try scale `0.5–0.8` or start without `--control-vector-scaled` first to compare against baseline.)*
 
 ### Option B: Runtime `logit_bias` Generation (Required for `ja-novel` Soft English Bias)
 

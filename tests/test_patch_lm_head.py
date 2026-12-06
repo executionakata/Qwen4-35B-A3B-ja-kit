@@ -187,6 +187,24 @@ class TestPatchLmHeadJa(unittest.TestCase):
             self.assertEqual(ver["banned_rows_zero"], 2)
             self.assertEqual(ver["unbanned_rows_nonzero"], 8)
 
+    def test_ja_zh_only_and_keep_script_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src.gguf"
+            _build_synthetic_gguf(src, tokens=self.gpt2_tokens, ne0=256, ttype=14, row_bytes=210)
+            # ja-zh-only keeps Hangul (7) and Cyrillic (8), zeros Simplified ZH (4,5,6)
+            ids_zh_only, _ = plh.resolve_ban_ids(src, len(self.tokens), preset="ja-zh-only", special_start=9)
+            self.assertEqual(ids_zh_only, [4, 5, 6])
+            # ja-strict + keep_hangul keeps Hangul (7), zeros ZH (4,5,6) + Cyrillic (8)
+            ids_keep_ko, _ = plh.resolve_ban_ids(
+                src, len(self.tokens), preset="ja-strict", special_start=9, keep_hangul=True
+            )
+            self.assertEqual(ids_keep_ko, [4, 5, 6, 8])
+            # ja-strict + keep_cyrillic keeps Cyrillic (8), zeros ZH (4,5,6) + Hangul (7)
+            ids_keep_ru, _ = plh.resolve_ban_ids(
+                src, len(self.tokens), preset="ja-strict", special_start=9, keep_cyrillic=True
+            )
+            self.assertEqual(ids_keep_ru, [4, 5, 6, 7])
+
 
 if __name__ == "__main__":
     unittest.main()

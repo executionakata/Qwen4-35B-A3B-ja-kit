@@ -726,14 +726,17 @@ def main() -> None:
     ap.add_argument("--out-dir", required=True, type=Path, help="Output directory")
     ap.add_argument(
         "--preset",
-        choices=("ja-scripts-only", "ja-strict", "ja-strict-plus-extra", "ja-novel", "ja-tech"),
+        choices=("ja-scripts-only", "ja-zh-only", "ja-strict", "ja-strict-plus-extra", "ja-novel", "ja-tech"),
         default="ja-strict",
         help="ja-scripts-only: non-JIS Han + Cyrillic + Hangul; "
-             "ja-strict: + strictly audited Chinese-only exact tokens; "
+             "ja-zh-only: non-JIS Han + JIS-2 simplified + Chinese-only exact tokens (keeps Cyrillic and Hangul); "
+             "ja-strict: ja-zh-only + Cyrillic + Hangul (50,822 tokens on Qwen4); "
              "ja-strict-plus-extra: + Arabic/Thai/Devanagari; "
              "ja-novel: ja-strict + -5.0 soft bias on multi-letter English prose tokens for Japanese creative writing; "
              "ja-tech: ja-strict + soft bias (-2.5 default) on non-code English prose tokens for coding/OpenCode",
     )
+    ap.add_argument("--keep-cyrillic", action="store_true", help="Do not ban Cyrillic tokens (Russian/Ukrainian/etc.)")
+    ap.add_argument("--keep-hangul", action="store_true", help="Do not ban Hangul tokens (Korean)")
     ap.add_argument("--special-start", type=int, default=None, help="Override first special token ID to protect")
     ap.add_argument("--bias", type=float, default=-100.0, help="Hard ban logit bias value (default: -100.0)")
     ap.add_argument(
@@ -755,11 +758,16 @@ def main() -> None:
     entries, hint = load_vocab_entries(args.source)
     special_start = args.special_start if args.special_start is not None else hint
 
-    cats: Set[str] = {"non_jis_han", "cyrillic", "hangul"}
+    cats: Set[str] = {"non_jis_han"}
+    if args.preset != "ja-zh-only":
+        if not args.keep_cyrillic:
+            cats.add("cyrillic")
+        if not args.keep_hangul:
+            cats.add("hangul")
     zh_phrases: Set[str] = set()
     soft_en_prose = args.preset in ("ja-novel", "ja-tech")
     protect_tech_code = args.preset == "ja-tech"
-    if args.preset in ("ja-strict", "ja-strict-plus-extra", "ja-novel", "ja-tech"):
+    if args.preset in ("ja-zh-only", "ja-strict", "ja-strict-plus-extra", "ja-novel", "ja-tech"):
         cats.update({"jis2_simplified_variants", "zh_exact_phrases"})
         zh_phrases.update(STRICT_SAFE_ZH_EXACT_TOKENS)
     if args.preset == "ja-strict-plus-extra":

@@ -272,6 +272,8 @@ def resolve_ban_ids(
     special_start: Optional[int] = None,
     extra_zh_phrases: Optional[Path] = None,
     protect_jis2004: bool = False,
+    keep_cyrillic: bool = False,
+    keep_hangul: bool = False,
 ) -> Tuple[List[int], Dict[str, object]]:
     """Compute or load the exact sorted list of token IDs to zero in `output.weight`."""
     default_special = 248044 if n_vocab == 248320 else n_vocab
@@ -298,9 +300,14 @@ def resolve_ban_ids(
                 f"but output.weight has ne1={n_vocab} rows."
             )
         eff_special = special_start if special_start is not None else hint
-        cats: Set[str] = {"non_jis_han", "cyrillic", "hangul"}
+        cats: Set[str] = {"non_jis_han"}
+        if preset != "ja-zh-only":
+            if not keep_cyrillic:
+                cats.add("cyrillic")
+            if not keep_hangul:
+                cats.add("hangul")
         zh_phrases: Set[str] = set()
-        if preset in ("ja-strict", "ja-strict-plus-extra"):
+        if preset in ("ja-zh-only", "ja-strict", "ja-strict-plus-extra"):
             cats.update({"jis2_simplified_variants", "zh_exact_phrases"})
             zh_phrases.update(gbl.STRICT_SAFE_ZH_EXACT_TOKENS)
         if preset == "ja-strict-plus-extra":
@@ -771,10 +778,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     ap.add_argument(
         "--preset",
-        choices=("ja-strict", "ja-scripts-only", "ja-strict-plus-extra"),
+        choices=("ja-strict", "ja-zh-only", "ja-scripts-only", "ja-strict-plus-extra"),
         default="ja-strict",
-        help="Hard-ban preset from ban/generate_ban_list.py (default: ja-strict = 50,822 tokens on Qwen4)",
+        help="Hard-ban preset: ja-strict (default, 50,822 tokens on Qwen4), ja-zh-only (Chinese-only, keeps Hangul & Cyrillic), ja-scripts-only, or ja-strict-plus-extra",
     )
+    ap.add_argument("--keep-cyrillic", action="store_true", help="Do not zero Cyrillic tokens (Russian/Ukrainian/etc.)")
+    ap.add_argument("--keep-hangul", action="store_true", help="Do not zero Hangul tokens (Korean)")
     ap.add_argument(
         "--vocab-source",
         type=Path,
@@ -809,6 +818,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         special_start=args.special_start,
         extra_zh_phrases=args.extra_zh_phrases,
         protect_jis2004=args.protect_jis2004,
+        keep_cyrillic=args.keep_cyrillic,
+        keep_hangul=args.keep_hangul,
     )
 
     preset_label = args.preset if args.ban_file is None else args.ban_file.stem

@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B-ja-kit（日本語ガイド）
 
-[English README](README.md)
+[English README](README.md) · **[ビルド済み成果物（Hugging Face: `executionakata/Qwen4-35B-A3B-ja-kit`）](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)**
 
 **Qwen4-35B-A3B**（および互換トークナイザの Qwen 系モデル）の外国語混入を完全遮断し、日本語の推論・コーディング・長編執筆品質を引き上げるためのオープンソース（**Apache-2.0**）ツールキットです。**Strata**・**llama.cpp**・**Ollama**・**LM Studio**・**vLLM**・各種 OpenAI 互換サーバーで利用できます。
 
@@ -23,7 +23,7 @@
    - 長編日本語小説向けの英語散文ソフト抑制（`ja-novel` `-5.0`）や、リクエスト単位の動的 ON/OFF（`"logit_bias": {}`）を行いたい場合に最適です。
 
 > [!WARNING]
-> **推奨モデル量子化（`UD-Q4_K_S` 以上）に関する注意**: 本ツールキット（`CVEC` + `ja-strict` / ゼロ化ヘッド、特に Thinking モードや公式 `Loop.safetensors` 併用時）は、**`UD-Q4_K_S` 以上の量子化モデル（`UD-Q4_K_S` / `UD-Q4_K_XL` / `Q8_0` 等）** へ適用してください。`UD-Q4_K_S` 未満の低ビット量子化（`UD-IQ4_XS` 等）では量子化誤差とステアリング・バイアスが干渉し、長文プロンプトで **`<think>` 内の思考ループ（反復暴走）** が発生する可能性があります（計50ランの実測でも、`UD-IQ4_XS` は公式推奨サンプリング下でも `loop_passes=2` で思考ループが発生した一方、`UD-Q4_K_S` は **30/30（100%）思考ループゼロ** で完走しています）。あわせて、Thinking モードでは必ず公式モデルカード推奨サンプリング（`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`）を使用してください。
+> **推奨モデル量子化（フルスタック運用は `UD-Q4_K_S` 以上）に関する注意**: 本ツールキットのフル構成（`CVEC` + `ja-strict` / ゼロ化ヘッド + Thinking モード + 公式 `Loop.safetensors`）は、**`UD-Q4_K_S` 以上の量子化モデル（`UD-Q4_K_S` / `UD-Q4_K_XL` / `Q8_0` 等）** へ適用してください。`UD-Q4_K_S` 未満の低ビット量子化（`UD-IQ4_XS` 等）では量子化誤差と `CVEC` / `Loop2` が干渉し、長文プロンプトで **`<think>` 内の思考ループ（反復暴走）** が発生する可能性があります（計50ランの実測でも、`UD-IQ4_XS` は `loop_passes=2` で思考ループが発生した一方、`UD-Q4_K_S` は **30/30（100%）思考ループゼロ** で完走しています）。※ なお `UD-IQ4_XS` で `CVEC` / `Loop2` を使わず **`head_zero` 単体のみ** 適用する場合は、非禁止トークンのロジットが元モデルとビット完全一致（`max |Δz| = 0.0`）のまま動作します。あわせて、Thinking モードでは必ず公式モデルカード推奨サンプリング（`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`）を使用してください。
 
 > [!CAUTION]
 > **ゼロ化 `output.weight` ヘッド利用時のサンプラー要件**: 厳密ゼロ化では禁止トークンのロジットが厳密に `0.0` になります（符号反転リスクゼロ）。全6セグメント×4文脈長の計24点全語彙 float32 生ロジット実測で **`min(z_(20)) = +7.33`**・**`min(z_(64)) = +5.85`** を確認しており、**`top_k <= 64`（公式既定 `top_k=20` 含む）下では禁止トークンの採用確率は厳密に `0.000000%`** です（Strata は内部的に常に `top_k <= 64` で打ち切ります）。一方 `llama.cpp` / Ollama / LM Studio で **`top_k=0` かつ `min_p=0.0` の両方を無効化すると**、低確信位置で 50,822 個の `z=0.0` 行が最大 `9.12%`（平均 `0.50%`）の残余確率を持ち得ます。必ず **`top_k=20`（公式推奨）** または `min_p >= 0.01` を有効にしてください。
@@ -63,15 +63,22 @@ cd Qwen4-35B-A3B-ja-kit
 
 ### 方式A（推奨・オーバーヘッドゼロ）：`output.weight` 厳密ゼロ化
 
-#### 1. Strata — 417 MB 単独ヘッド生成（Strata 本体パッチ不要！）
+#### 1. Strata — 417 MB 単独ヘッド利用（Strata 本体パッチ不要！）
 
-Python 標準ライブラリのみで約4秒で生成できます。生成された `output-head-ja-strict-q6_k.gguf` は Unsloth `UD-IQ4_XS` / `UD-Q4_K_S` / `UD-Q4_K_XL` の3量子化すべてで共用できます：
+Hugging Face（[`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)）からビルド済み `strata/output-head-ja-strict-q6_k.gguf` をダウンロードするか、手元の GGUF から約4秒で生成できます。Unsloth `UD-IQ4_XS` / `UD-Q4_K_S` / `UD-Q4_K_XL` の3量子化すべてで共用できます：
 
 ```bash
 python head/patch_lm_head_ja.py \
   --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
   --preset ja-strict \
   --extract-head-gguf ./output-head-ja-strict-q6_k.gguf
+
+# 韓国語（ハングル）・ロシア語（キリル文字）を残し、簡体字のみ止めたい場合は --preset ja-zh-only（25,435語）
+# または --keep-hangul / --keep-cyrillic を指定できます：
+python head/patch_lm_head_ja.py \
+  --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
+  --preset ja-zh-only \
+  --extract-head-gguf ./output-head-ja-zh-only-q6_k.gguf
 
 # 整合性検証（50,822 行が厳密に 0x00 であることを確認）
 python head/patch_lm_head_ja.py \
@@ -83,23 +90,26 @@ python head/patch_lm_head_ja.py \
 
 Strata の設定 JSON で `--native` の**後ろ**に `--native-head-gguf /path/to/output-head-ja-strict-q6_k.gguf` を追記し、`cvec/qwen4_ja_project_gs.gguf:0.8`（`L34..38`）および `Q8_0` PLE と組み合わせて起動します（`configs/strata_native_head_example.json` 参照）。
 
-#### 2. llama.cpp / Ollama / LM Studio — GGUF 直接パッチ
+#### 2. llama.cpp (`llama-server`) / Ollama / LM Studio — GGUF 直接パッチ＋標準 CVEC
 
 ```bash
-# 新規 GGUF へストリーミング出力（非禁止行・他テンソルはビット完全一致でコピー）
+# 1. 新規 GGUF へストリーミング出力（推奨：元ファイル無傷、非禁止行・他テンソルはビット完全一致）
 python head/patch_lm_head_ja.py \
   --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
   --preset ja-strict \
   --out /path/to/Qwen4-35B-A3B-UD-Q4_K_S-ja-strict-00001-of-00002.gguf
 
-# 既存 GGUF を直接インプレース修正（要バックアップ・追加ディスク消費ゼロ）
-python head/patch_lm_head_ja.py \
-  --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
-  --preset ja-strict \
-  --in-place --yes-in-place
+# （ハングル・キリル文字を残す場合は --preset ja-zh-only、上書きする場合は --in-place --yes-in-place）
+
+# 2. llama.cpp で公式 Thinking サンプリング＋標準 GGUF Control Vector と併用起動：
+llama-server \
+  -m /path/to/Qwen4-35B-A3B-UD-Q4_K_S-ja-strict-00001-of-00002.gguf \
+  --control-vector-scaled cvec/qwen4_ja_project_gs.gguf 0.8 \
+  --control-vector-layer-range 34 38 \
+  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
 ```
 
-※ 分割 GGUF の場合、`output.weight` はシャード1（`00001-of-00002.gguf`）に含まれます。推論時は必ず `top_k=20`（公式既定）または `min_p >= 0.01` を有効にしてください。
+※ 分割 GGUF の場合、`output.weight` はシャード1（`00001-of-00002.gguf`）に含まれます。Ollama / LM Studio ではパッチ済みシャード1をシャード2と同じフォルダで読み込み、推論時は必ず `top_k=20`（公式既定）または `min_p >= 0.01` を有効にしてください（`llama.cpp` の CVEC は既定で `add` モードのため、まずは CVEC なしまたは強度 `0.5–0.8` から試すのがおすすめです）。
 
 ### 方式B：実行時 `logit_bias` 生成（長編小説向け `ja-novel` 等）
 
