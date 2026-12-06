@@ -26,8 +26,8 @@
     "logit_bias_file": "./ban_qwen4_ja_strict/logit_bias.json"
   },
   "_notes": {
-    "coding_and_code_audit": "Use ja-strict (zero English token penalty so English <think> reasoning stays 100% intact). Default loop_passes=1 for fast interactive coding; pass loop_passes=2 per request for deep audits (95/100 verified on UD-Q4_K_S).",
-    "long_form_japanese_novel": "Switch logit_bias_file to ./ban_qwen4_ja_novel/logit_bias.json (-5.0 English soft bias), set loop_passes=2, and optionally set reasoning_budget_tokens=8192.",
+    "coding_and_code_audit": "Use ja-strict (zero English token penalty so English <think> reasoning stays 100% intact). In Strata v0.2.26+, `--loop-passes 2` sets load-time max capacity while `sampling.loop_passes: 1` sets the fast per-request default; pass `loop_passes: 2` per request for deep audits (95/100 measured in v0.2.5 on UD-Q4_K_S + runtime logit_bias ja-strict + CVEC + Loop2).",
+    "long_form_japanese_novel": "Switch logit_bias_file to ./ban_qwen4_ja_novel/logit_bias.json (-5.0 English soft bias) and set loop_passes=2.",
     "avoid_cold_sampling_in_thinking": "Do NOT set temperature=0.6 or min_p=0.06 when Thinking is enabled; cold sampling can trigger long <think> repetition loops."
   }
 }

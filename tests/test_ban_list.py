@@ -15,11 +15,11 @@ import generate_ban_list as gbl  # noqa: E402
 
 class TestBanListGenerator(unittest.TestCase):
     def test_jis_protection_and_script_classification(self):
-        # Common Japanese kanji (JIS X 0208 / cp932) + hiragana + katakana + ASCII must be protected
+        # Common Japanese kanji (JIS X 0208 / cp932) + 2010 Joyo & common non-CP932 Japanese kanji must be protected
         for ch in ("日", "本", "語", "間", "無", "有", "的", "好", "入", "深", "亜", "熙", "髙", "鴎", "構", "確"):
             self.assertEqual(gbl.classify_char(ch), "jis_han", f"{ch} should be JIS protected")
-        # JIS X 0213 Level 3-4 archaic kanji (e.g. 鷗) is protected only when include_jis2004=True
-        self.assertEqual(gbl.classify_char("鷗", include_jis2004=True), "jis_han")
+        for ch in ("剝", "頰", "塡", "𠮟", "麴", "鷗", "驒", "彅", "𠮷", "醬", "麵"):
+            self.assertEqual(gbl.classify_char(ch), "jis_han", f"{ch} should be protected by default")
         for ch in ("あ", "ん", "ア", "ン", "a", "Z", "0", "_", "/"):
             self.assertEqual(gbl.classify_char(ch), "other")
         # Simplified-only Chinese chars (including JIS-2004 L3-4 overlaps like 构/确) must be caught
@@ -61,8 +61,8 @@ class TestBanListGenerator(unittest.TestCase):
             (11, enc("apt-get"), True),
             (12, b2u[0xE3], True),  # single-byte / incomplete UTF-8 fragment
             (13, enc("例如"), True),
-            (14, enc("痛点"), True),
-            (15, enc("想到"), True),
+            (14, enc("痛点"), True),  # legitimate Japanese medical/standard term; must NEVER be banned
+            (15, enc("想到"), True),  # dictionary Japanese compound; must NEVER be banned
             (16, enc("而不是"), True),
             (17, enc("握手"), True),  # common JA word; must NEVER be banned
             (18, enc("依然"), True),  # common JA word; must NEVER be banned
@@ -97,9 +97,9 @@ class TestBanListGenerator(unittest.TestCase):
             zh_exact_phrases=set(gbl.STRICT_SAFE_ZH_EXACT_TOKENS),
         )
         banned = set(plan["banned_ids"])
-        self.assertEqual(banned, {2, 3, 9, 10, 13, 14, 15, 16, 19, 20, 21, 22, 25, 27, 28, 29, 31, 34, 37})
-        # Protected tokens must never be banned
-        for safe_id in (0, 1, 4, 5, 6, 7, 8, 11, 12, 17, 18, 23, 24, 26, 30, 32, 33, 35, 36, 38, 39, 248044, 248304):
+        self.assertEqual(banned, {2, 3, 9, 10, 13, 16, 19, 20, 21, 22, 25, 27, 28, 29, 31, 34, 37})
+        # Protected tokens (including 痛点=14 and 想到=15) must never be banned
+        for safe_id in (0, 1, 4, 5, 6, 7, 8, 11, 12, 14, 15, 17, 18, 23, 24, 26, 30, 32, 33, 35, 36, 38, 39, 248044, 248304):
             self.assertNotIn(safe_id, banned)
 
     def test_write_outputs_roundtrip(self):
@@ -116,15 +116,79 @@ class TestBanListGenerator(unittest.TestCase):
             "banned_ids": [5, 6],
         }
         with tempfile.TemporaryDirectory() as td:
-            out = gbl.write_outputs(plan, Path(td), bias_value=-100.0)
+            out = gbl.write_outputs(plan, Path(td), bias_value=-50.0)
             d = json.loads(Path(out["logit_bias"]).read_text(encoding="utf-8"))
             p = json.loads(Path(out["logit_bias_pairs"]).read_text(encoding="utf-8"))
             t = Path(out["ban_ids"]).read_text(encoding="utf-8").splitlines()
             r = json.loads(Path(out["audit_report"]).read_text(encoding="utf-8"))
-            self.assertEqual(d, {"5": -100.0, "6": -100.0})
+            self.assertEqual(d, {"5": -50.0, "6": -50.0})
+            # Hard bans in pairs format must always emit False regardless of numeric bias value
             self.assertEqual(p, [[5, False], [6, False]])
             self.assertEqual(t, ["id:5", "id:6"])
             self.assertEqual(r["total_banned"], 2)
+
+    def test_tokenizer_json_added_tokens_and_decoder_detection(self):
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = Path(td) / "tokenizer.json"
+            tok_path.write_text(
+                json.dumps({
+                    "decoder": {"type": "Metaspace"},
+                    "model": {"vocab": {"日本": 0, "视频": 1}},
+                    "added_tokens": [
+                        {"id": 2, "content": "カスタム", "special": False},
+                        {"id": 3, "content": "<|eos|>", "special": True},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            entries, special_start = gbl.load_vocab_entries(tok_path)
+            self.assertEqual(len(entries), 4)
+            self.assertEqual(special_start, 3)
+            self.assertEqual(entries[0][2], "metaspace")
+
+            # Non-special added_tokens with no special tokens must NOT be shielded by special_start
+            tok_nospec = Path(td) / "tok_nospec.json"
+            tok_nospec.write_text(
+                json.dumps({
+                    "decoder": {"type": "ByteLevel"},
+                    "model": {"vocab": {"a": 0, "b": 1}},
+                    "added_tokens": [{"id": 5, "content": "视频", "special": False}],
+                }),
+                encoding="utf-8",
+            )
+            e2, s2, sp2 = gbl.load_vocab_with_specials(tok_nospec)
+            self.assertEqual(s2, 6)
+            self.assertEqual(sp2, set())
+            plan2 = gbl.build_ban_plan(e2, special_start=s2, special_ids=sp2, categories={"non_jis_han"}, zh_exact_phrases=set())
+            self.assertEqual(plan2["banned_ids"], [5])
+
+            # Leading & middle special tokens containing foreign scripts MUST remain protected!
+            b2u = {v: k for k, v in gbl.unicode_to_bytes_map().items()}
+            enc = lambda s: "".join(b2u[b] for b in s.encode("utf-8"))
+            tok_lead = Path(td) / "tok_lead_special.json"
+            tok_lead.write_text(
+                json.dumps({
+                    "decoder": {"type": "ByteLevel"},
+                    "model": {"vocab": {enc("a"): 1, enc("视频"): 3}},
+                    "added_tokens": [
+                        {"id": 0, "content": "<끝>", "special": True},
+                        {"id": 2, "content": "<视频>", "special": True},
+                        {"id": 4, "content": "<eos>", "special": True},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            e3, s3, sp3 = gbl.load_vocab_with_specials(tok_lead)
+            self.assertEqual(sp3, {0, 2, 4})
+            self.assertEqual(s3, 4)
+            plan3 = gbl.build_ban_plan(
+                e3, special_start=s3, special_ids=sp3, categories={"non_jis_han", "hangul"}, zh_exact_phrases=set()
+            )
+            self.assertEqual(plan3["banned_ids"], [3])  # Only normal token 3; special 0, 2, 4 protected!
+
+            # Non-finite bias must be rejected (no RFC 8259 -Infinity/NaN JSON)
+            with self.assertRaises(ValueError):
+                gbl.write_outputs(plan2, Path(td) / "out_inf", bias_value=float("-inf"))
 
     def test_ja_novel_soft_en_bias(self):
         u2b = gbl.unicode_to_bytes_map()

@@ -7,14 +7,17 @@ Strictly zeroes (`0x00` bytes -> exact weight 0.0 -> exact logit 0.0) ONLY the b
 vocabulary rows of `output.weight`, leaving every other row and tensor bit-identical.
 
 Why exact zeroing (`w_i = 0`) instead of tiny perturbation (`1e-6`)?
-  - Exact `w_i = 0` guarantees dot product `z_i = w_i . h == 0.0` for EVERY hidden state `h`
+  - Exact `w_i = 0` guarantees dot product `z_i = w_i . h == 0.0` for EVERY finite hidden state `h`
     (never sign-flips positive even when `h` has negative entries).
-  - Under Qwen4 official Thinking sampling (`temperature=1.0, top_p=0.95, top_k=20`),
-    every valid position has its 20th-highest logit `z_(20) > 0.0`, so zeroed rows at
-    `logit = 0.0` fall strictly outside `top_k=20` and receive exact `0.0000%` sampling
-    probability with ZERO runtime logit-bias overhead.
-  - IMPORTANT: Always keep `top_k <= 40` (official `top_k=20` recommended) or `min_p >= 0.01`
-    enabled when using a zeroed `output.weight` head.
+  - Across 24 measured full-vocabulary float32 prefill dumps on Qwen4-35B-A3B (`UD-Q4_K_XL`),
+    we observed `min(z_(20)) = +7.33` and `min(z_(64)) = +5.85 > 0.0`; under Qwen4 official
+    Thinking sampling (`temperature=1.0, top_p=0.95, top_k=20`), zeroed rows at `logit = 0.0`
+    fell outside `top_k <= 64` with `0 / 5,994` Top-64 intrusions and zero runtime logit-bias overhead.
+  - IMPORTANT: Zeroing sets `z_i = 0.0` (not `-inf`). Always keep `top_k <= 64` (official
+    `top_k=20` recommended) or `min_p >= 0.01` enabled; if all unbanned logits were negative or
+    both `top_k=0` and `min_p=0` are disabled, zeroed rows can receive non-zero softmax probability.
+    For strict unconditional hard masks on arbitrary unknown inputs, use runtime `logit_bias = -inf`
+    or grammar masking.
 
 Modes:
   1. `--extract-head-gguf OUT.gguf`
@@ -38,11 +41,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import struct
 import sys
+import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 # Ensure sibling `ban/generate_ban_list.py` is importable whether invoked as script or module
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -71,7 +76,10 @@ GGUF_SCALAR_SIZES: Dict[int, int] = {
 }
 
 # GGML quantization types where an all-zero (`0x00`) block mathematically dequantizes
-# to exact `0.0` for every element in the block (scale d == 0.0 and/or zero code == 0.0).
+# to exact `0.0` for every element in the block:
+#   - Floating/legacy/K-quant/IQ4 types: scale d == 0.0 (and/or min == 0.0) -> exact 0.0
+#   - MXFP4 (type 39, newer ggml/llama.cpp): E8M0 scale byte 0x00 represents 2^-127 (finite),
+#     multiplied by FP4 E2M1 code 0 (= 0.0) -> exact 0.0
 # Maps ggml_type_id -> (name, block_size, type_size_bytes)
 GGML_ZERO_SAFE_TYPES: Dict[int, Tuple[str, int, int]] = {
     0: ("F32", 1, 4),
@@ -92,6 +100,30 @@ GGML_ZERO_SAFE_TYPES: Dict[int, Tuple[str, int, int]] = {
     30: ("BF16", 1, 2),
     39: ("MXFP4", 32, 17),
 }
+
+# Known GGML type byte-size table (from ggml.h) used for fail-closed tensor span / overlap verification
+# even when sibling tensors use types outside GGML_ZERO_SAFE_TYPES (e.g. I32, IQ2_XXS, Q8_1, TQ1_0).
+# Any unknown type ID preceding the target tensor is rejected fail-closed.
+GGML_ALL_TYPE_SIZES: Dict[int, Tuple[str, int, int]] = {
+    **GGML_ZERO_SAFE_TYPES,
+    9: ("Q8_1", 32, 36),
+    16: ("IQ2_XXS", 256, 66),
+    17: ("IQ2_XS", 256, 74),
+    18: ("IQ3_XXS", 256, 98),
+    19: ("IQ1_S", 256, 50),
+    21: ("IQ3_S", 256, 110),
+    22: ("IQ2_S", 256, 82),
+    24: ("I8", 1, 1),
+    25: ("I16", 1, 2),
+    26: ("I32", 1, 4),
+    27: ("I64", 1, 8),
+    28: ("F64", 1, 8),
+    29: ("IQ1_M", 256, 56),
+    34: ("TQ1_0", 256, 54),
+    35: ("TQ2_0", 256, 66),
+}
+
+MAX_VOCAB_PADDING_GAP = 1024
 
 STREAM_CHUNK_BYTES = 32 * 1024 * 1024
 
@@ -116,7 +148,54 @@ def _read_str(f) -> str:
     return _read_exact(f, n).decode("utf-8", errors="replace")
 
 
-def _skip_kv_val(f, vtype: int) -> None:
+def _paths_collide(a: Path, b: Path) -> bool:
+    if a.resolve() == b.resolve():
+        return True
+    if a.exists() and b.exists():
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            return False
+    return False
+
+
+def _assert_distinct_paths(
+    inputs: Iterable[Optional[Path]],
+    outputs: Iterable[Optional[Path]],
+) -> None:
+    """Refuse to overwrite any input file or collide two outputs with each other."""
+    ins = [p for p in inputs if p is not None]
+    outs = [p for p in outputs if p is not None]
+    for out_p in outs:
+        for in_p in ins:
+            if _paths_collide(in_p, out_p):
+                raise ValueError(
+                    f"Output path collides with input path: {out_p} == {in_p} "
+                    f"(use --in-place --yes-in-place for intentional in-place patching)"
+                )
+    for idx, p1 in enumerate(outs):
+        for p2 in outs[idx + 1 :]:
+            if _paths_collide(p1, p2):
+                raise ValueError(f"Two output paths collide with each other: {p1} == {p2}")
+
+
+def _make_temp_path(dst: Path) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    os.close(fd)
+    return Path(tmp_name)
+
+
+def _validate_row_ids(ids: Iterable[int], ne1: int, *, label: str = "ban_ids") -> List[int]:
+    validated: Set[int] = set()
+    for tid in ids:
+        if type(tid) is not int or tid < 0 or tid >= ne1:
+            raise ValueError(f"Invalid row ID in {label}: {tid!r} (must be int in [0, {ne1}))")
+        validated.add(tid)
+    return sorted(validated)
+
+
+def _skip_kv_val(f, vtype: int, file_size: Optional[int] = None) -> None:
     if vtype == GGUF_TYPE_STRING:
         n = _read_u64(f)
         f.seek(n, os.SEEK_CUR)
@@ -126,15 +205,17 @@ def _skip_kv_val(f, vtype: int) -> None:
             f.seek(cnt * GGUF_SCALAR_SIZES[et], os.SEEK_CUR)
         else:
             for _ in range(cnt):
-                _skip_kv_val(f, et)
+                _skip_kv_val(f, et, file_size=file_size)
     elif vtype in GGUF_SCALAR_SIZES:
         f.seek(GGUF_SCALAR_SIZES[vtype], os.SEEK_CUR)
     else:
         raise ValueError(f"Unsupported GGUF metadata value type: {vtype}")
+    if file_size is not None and f.tell() > file_size:
+        raise EOFError(f"GGUF metadata extends past EOF ({f.tell()} > {file_size})")
 
 
 def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> Dict[str, object]:
-    """Locate `tensor_name` and key metadata inside a GGUF v2/v3 file without loading weights."""
+    """Locate `tensor_name` and key metadata inside a little-endian GGUF v2/v3 file without loading weights."""
     file_size = gguf_path.stat().st_size
     with open(gguf_path, "rb") as f:
         magic = _read_exact(f, 4)
@@ -142,7 +223,7 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
             raise ValueError(f"Not a valid GGUF file (magic={magic!r}): {gguf_path}")
         version, n_tensors, n_kv = struct.unpack("<IQQ", _read_exact(f, 20))
         if version not in (2, 3):
-            raise ValueError(f"Unsupported GGUF version {version} in {gguf_path}")
+            raise ValueError(f"Unsupported GGUF version {version} in {gguf_path} (only little-endian v2/v3 supported)")
 
         alignment = GGUF_DEFAULT_ALIGNMENT
         architecture: Optional[str] = None
@@ -151,26 +232,42 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
         for _ in range(n_kv):
             key = _read_str(f)
             vtype = _read_u32(f)
-            if key == "general.alignment" and vtype == GGUF_TYPE_UINT32:
+            if key == "general.alignment":
+                if vtype != GGUF_TYPE_UINT32:
+                    raise ValueError(f"Invalid type {vtype} for general.alignment (expected UINT32)")
                 alignment = _read_u32(f)
+                if alignment == 0 or (alignment & (alignment - 1)) != 0:
+                    raise ValueError(f"Invalid general.alignment={alignment} (must be positive power of 2)")
             elif key == "general.architecture" and vtype == GGUF_TYPE_STRING:
                 architecture = _read_str(f)
             else:
                 if key == "tokenizer.ggml.tokens":
                     has_tokenizer_tokens = True
-                _skip_kv_val(f, vtype)
+                _skip_kv_val(f, vtype, file_size=file_size)
 
         found = None
+        seen_names: Set[str] = set()
+        tensor_records: List[Tuple[str, Tuple[int, ...], int, int]] = []
         for _ in range(n_tensors):
             name = _read_str(f)
+            if name in seen_names:
+                raise ValueError(f"Duplicate tensor name '{name}' in {gguf_path}")
+            seen_names.add(name)
             ndims = _read_u32(f)
+            if ndims == 0 or ndims > 4:
+                raise ValueError(f"Invalid ndims={ndims} for tensor '{name}' in {gguf_path}")
             dims = struct.unpack(f"<{ndims}Q", _read_exact(f, 8 * ndims))
+            if any(d == 0 for d in dims):
+                raise ValueError(f"Zero dimension in tensor '{name}': {dims}")
             ttype, offset = struct.unpack("<IQ", _read_exact(f, 12))
+            tensor_records.append((name, dims, ttype, offset))
             if name == tensor_name:
                 found = (name, dims, ttype, offset)
 
         pos = f.tell()
         data_start = ((pos + alignment - 1) // alignment) * alignment
+        if data_start > file_size:
+            raise EOFError(f"GGUF data_start={data_start} exceeds file_size={file_size}")
 
     if found is None:
         raise KeyError(f"Tensor '{tensor_name}' not found in {gguf_path}")
@@ -197,6 +294,38 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
             f"Tensor '{name}' extends past EOF ({abs_offset} + {total_bytes} > {file_size})"
         )
 
+    # Fail-closed overlap verification against EVERY other tensor in the GGUF
+    target_end = abs_offset + total_bytes
+    for other_name, other_dims, other_ttype, other_off in tensor_records:
+        if other_name == name:
+            continue
+        o_start = data_start + other_off
+        if abs_offset <= o_start < target_end:
+            raise ValueError(
+                f"Tensor '{other_name}' offset {o_start} overlaps target '{name}' [{abs_offset}, {target_end})"
+            )
+        if o_start < abs_offset:
+            if other_ttype not in GGML_ALL_TYPE_SIZES:
+                raise ValueError(
+                    f"Cannot verify non-overlap of preceding tensor '{other_name}' with unknown GGML type id={other_ttype}"
+                )
+            o_tname, o_bs, o_ts = GGML_ALL_TYPE_SIZES[other_ttype]
+            if other_dims[0] % o_bs != 0:
+                raise ValueError(
+                    f"Preceding tensor '{other_name}' ne0={other_dims[0]} not divisible by {o_tname} block_size={o_bs}"
+                )
+            o_rows = 1
+            for d in other_dims[1:]:
+                o_rows *= int(d)
+            o_bytes = (int(other_dims[0]) // o_bs) * o_ts * o_rows
+            o_end = o_start + o_bytes
+            if o_end > file_size:
+                raise ValueError(f"Tensor '{other_name}' extends past EOF ({o_end} > {file_size})")
+            if o_end > abs_offset:
+                raise ValueError(
+                    f"Tensor '{other_name}' [{o_start}, {o_end}) overlaps target '{name}' [{abs_offset}, {target_end})"
+                )
+
     return {
         "gguf_version": version,
         "alignment": alignment,
@@ -218,34 +347,57 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
     }
 
 
-def load_hard_ban_ids_from_file(ban_file: Path) -> Tuple[List[int], int]:
+def load_hard_ban_ids_from_file(ban_file: Path, *, n_vocab: Optional[int] = None) -> Tuple[List[int], int]:
     """Load hard-ban token IDs from logit_bias.json, logit_bias_pairs.json, or ban_ids.txt.
+
+    - For pair-list JSON (`[[id, false|float], ...]`), `false` marks a hard ban and numeric values
+      are treated as soft biases (matching `generate_ban_list.py` output semantics).
+    - For dict JSON (`{"id": float}`), values `<= -50.0` are treated as hard bans and `> -50.0` as soft.
+    - When `n_vocab` is provided, ALL token IDs (both hard and soft) are bounds-checked in `[0, n_vocab)`.
 
     Returns (sorted_hard_ban_ids, ignored_soft_bias_count).
     """
-    text = ban_file.read_text(encoding="utf-8").strip()
+    text = ban_file.read_text(encoding="utf-8-sig").strip()
     ignored_soft = 0
     ids: Set[int] = set()
+
+    def _check_tid(tid: int) -> int:
+        if n_vocab is not None and (tid < 0 or tid >= n_vocab):
+            raise ValueError(f"Out-of-bounds token ID {tid} in {ban_file} for ne1={n_vocab}")
+        return tid
 
     if ban_file.suffix.lower() == ".json" or text.startswith(("{", "[")):
         data = json.loads(text)
         if isinstance(data, dict):
             for k, v in data.items():
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ValueError(f"Unsupported bias value for key {k!r}: {v!r}")
                 fv = float(v)
+                if not math.isfinite(fv):
+                    raise ValueError(f"Non-finite bias value for key {k!r}: {v!r}")
+                tid = _check_tid(int(k))
                 if fv <= -50.0:
-                    ids.add(int(k))
+                    ids.add(tid)
                 else:
                     ignored_soft += 1
         elif isinstance(data, list):
             for item in data:
                 if isinstance(item, (list, tuple)) and len(item) == 2:
-                    tid, val = int(item[0]), item[1]
-                    if val is False or (isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) <= -50.0):
+                    raw_tid, val = item[0], item[1]
+                    if isinstance(raw_tid, bool) or not isinstance(raw_tid, int):
+                        raise ValueError(f"Token ID must be an int (not bool): {raw_tid!r}")
+                    tid = _check_tid(raw_tid)
+                    if val is False:
                         ids.add(tid)
-                    else:
+                    elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                        fv = float(val)
+                        if not math.isfinite(fv):
+                            raise ValueError(f"Non-finite bias value for tid {raw_tid}: {val!r}")
                         ignored_soft += 1
-                elif isinstance(item, int):
-                    ids.add(item)
+                    else:
+                        raise ValueError(f"Unsupported bias value in pair {item!r}")
+                elif isinstance(item, int) and not isinstance(item, bool):
+                    ids.add(_check_tid(item))
                 else:
                     raise ValueError(f"Unsupported entry in ban JSON list: {item!r}")
         else:
@@ -257,7 +409,7 @@ def load_hard_ban_ids_from_file(ban_file: Path) -> Tuple[List[int], int]:
                 continue
             if s.startswith("id:"):
                 s = s[3:].strip()
-            ids.add(int(s))
+            ids.add(_check_tid(int(s)))
 
     return sorted(ids), ignored_soft
 
@@ -279,27 +431,75 @@ def resolve_ban_ids(
     default_special = 248044 if n_vocab == 248320 else n_vocab
     meta: Dict[str, object] = {}
 
+    explicit_special: Set[int] = set()
+    gguf_info = inspect_gguf_tensor(gguf_path)
+    has_embedded_tok = bool(gguf_info.get("has_tokenizer_tokens"))
     if ban_file is not None:
-        raw_ids, ignored_soft = load_hard_ban_ids_from_file(ban_file)
-        eff_special = special_start if special_start is not None else default_special
+        raw_ids, ignored_soft = load_hard_ban_ids_from_file(ban_file, n_vocab=n_vocab)
+        if not raw_ids:
+            raise ValueError(f"ban_file {ban_file} produced 0 hard-ban token IDs")
+        # Always collect explicit special IDs from --vocab-source and/or embedded GGUF tokenizer
+        # so leading/middle special tokens are protected even when using --ban-file!
+        hint_from_tok: Optional[int] = None
+        if vocab_source is not None:
+            _e, hint_from_tok, vs_specials = gbl.load_vocab_with_specials(vocab_source)
+            explicit_special.update(vs_specials)
+        if has_embedded_tok:
+            _ge, g_hint, g_specials = gbl.load_vocab_with_specials(gguf_path)
+            explicit_special.update(g_specials)
+            if hint_from_tok is None:
+                hint_from_tok = g_hint
+        eff_special = (
+            special_start
+            if special_start is not None
+            else (hint_from_tok if hint_from_tok is not None else default_special)
+        )
         meta["source"] = "ban_file"
         meta["ban_file"] = str(ban_file)
         meta["ignored_soft_bias_count"] = ignored_soft
     else:
         vsrc = vocab_source if vocab_source is not None else gguf_path
         try:
-            entries, hint = gbl.load_vocab_entries(vsrc)
+            entries, hint, explicit_special = gbl.load_vocab_with_specials(vsrc)
         except ValueError as exc:
             raise ValueError(
                 f"{exc}. If this GGUF shard does not embed tokenizer metadata, pass "
                 f"--vocab-source <vocab.json|tokenizer.json|full.gguf> or --ban-file <logit_bias.json>."
             ) from exc
-        if len(entries) != n_vocab:
-            raise ValueError(
-                f"Vocabulary size mismatch: vocab_source has {len(entries)} tokens, "
-                f"but output.weight has ne1={n_vocab} rows."
-            )
         eff_special = special_start if special_start is not None else hint
+        max_tid = max((tid for tid, _, _ in entries), default=-1)
+        if not entries or len(entries) > n_vocab or max_tid >= n_vocab or len(entries) < eff_special:
+            raise ValueError(
+                f"Vocabulary size mismatch: vocab_source has {len(entries)} tokens "
+                f"(max_id={max_tid}, special_start={eff_special}), incompatible with output.weight ne1={n_vocab}."
+            )
+        if (n_vocab - len(entries)) > MAX_VOCAB_PADDING_GAP:
+            raise ValueError(
+                f"Vocabulary size gap too large: vocab_source has {len(entries)} tokens vs output.weight ne1={n_vocab} "
+                f"(gap={n_vocab - len(entries)} > {MAX_VOCAB_PADDING_GAP}); check that --vocab-source matches the model."
+            )
+        # If an external --vocab-source is passed alongside a GGUF that already embeds tokenizer.ggml.tokens,
+        # cross-check EVERY overlapping normal token ID (fail on first mismatch, and also inherit GGUF special IDs).
+        if vocab_source is not None and has_embedded_tok and not _paths_collide(
+            gbl.resolve_vocab_source_path(vocab_source), gguf_path
+        ):
+            gguf_entries, gguf_specials = gbl._read_gguf_tokens_and_specials(gguf_path)
+            explicit_special.update(gguf_specials)
+            u2b = gbl.unicode_to_bytes_map()
+            g_map = {tid: (tok, mode) for tid, tok, mode in gguf_entries}
+            for tid, tok, mode in entries:
+                if tid >= eff_special or tid in explicit_special or tid not in g_map:
+                    continue
+                t1, _ = gbl.decode_token_text(tok, mode, u2b)
+                t2, _ = gbl.decode_token_text(g_map[tid][0], g_map[tid][1], u2b)
+                if t1 != t2:
+                    raise ValueError(
+                        f"External --vocab-source {vocab_source} disagrees with tokenizer embedded in {gguf_path} "
+                        f"at token ID {tid}: {t1!r} != {t2!r}"
+                    )
+        # Note: Hugging Face vocab.json / tokenizer.json often contain only base BPE + added tokens
+        # (e.g. 248,044..248,077) while output.weight is padded to ne1=248,320; trailing rows >= eff_special
+        # are always protected special/PAD rows and never zeroed.
         cats: Set[str] = {"non_jis_han"}
         if preset != "ja-zh-only":
             if not keep_cyrillic:
@@ -314,7 +514,7 @@ def resolve_ban_ids(
             cats.update({"arabic", "thai", "devanagari"})
         if extra_zh_phrases is not None:
             cats.add("zh_exact_phrases")
-            for line in extra_zh_phrases.read_text(encoding="utf-8").splitlines():
+            for line in extra_zh_phrases.read_text(encoding="utf-8-sig").splitlines():
                 s = line.strip()
                 if s and not s.startswith("#"):
                     zh_phrases.add(s)
@@ -322,6 +522,7 @@ def resolve_ban_ids(
         plan = gbl.build_ban_plan(
             entries,
             special_start=eff_special,
+            special_ids=explicit_special,
             categories=cats,
             zh_exact_phrases=zh_phrases,
             include_jis2004=protect_jis2004,
@@ -341,12 +542,16 @@ def resolve_ban_ids(
     for tid in sorted(set(raw_ids)):
         if tid < 0 or tid >= n_vocab:
             skipped_oob += 1
-        elif tid >= eff_special:
+        elif tid >= eff_special or tid in explicit_special:
             skipped_special += 1
         else:
             filtered.append(tid)
 
+    if ban_file is not None and not filtered:
+        raise ValueError(f"ban_file {ban_file} produced 0 effective non-special hard-ban token IDs")
+
     meta["special_start"] = eff_special
+    meta["explicit_special_count"] = len(explicit_special)
     meta["skipped_special_guard"] = skipped_special
     meta["skipped_out_of_bounds"] = skipped_oob
     meta["rows_to_zero"] = len(filtered)
@@ -369,22 +574,25 @@ def _kv_u32(key: str, val: int) -> bytes:
 def _read_raw_kv_entries(
     src_gguf: Path,
     *,
-    skip_prefixes: Tuple[str, ...] = ("tokenizer.",),
+    skip_prefixes: Tuple[str, ...] = ("tokenizer.", "split."),
     skip_keys: Tuple[str, ...] = ("general.alignment", "qwen4_ja_kit.preset", "qwen4_ja_kit.rows_zeroed"),
 ) -> List[bytes]:
-    """Copy non-tokenizer raw KV entries verbatim from `src_gguf` so Strata engine checks
+    """Copy non-tokenizer, non-split raw KV entries verbatim from `src_gguf` so Strata engine checks
     (e.g. `qwen4exp.block_count`, `general.architecture`) succeed on standalone head GGUFs."""
     kept: List[bytes] = []
+    file_size = src_gguf.stat().st_size
     with open(src_gguf, "rb") as f:
         magic = _read_exact(f, 4)
         if magic != GGUF_MAGIC:
             raise ValueError(f"Not a valid GGUF file: {src_gguf}")
-        _ver, _n_tensors, n_kv = struct.unpack("<IQQ", _read_exact(f, 20))
+        ver, _n_tensors, n_kv = struct.unpack("<IQQ", _read_exact(f, 20))
+        if ver not in (2, 3):
+            raise ValueError(f"Unsupported GGUF version {ver}: {src_gguf}")
         for _ in range(n_kv):
             start = f.tell()
             key = _read_str(f)
             vtype = _read_u32(f)
-            _skip_kv_val(f, vtype)
+            _skip_kv_val(f, vtype, file_size=file_size)
             end = f.tell()
             if key in skip_keys or any(key.startswith(p) for p in skip_prefixes):
                 continue
@@ -407,11 +615,16 @@ def build_standalone_head_header(
 ) -> bytes:
     """Build a valid GGUF v3 1-tensor header containing only `output.weight`."""
     if inherited_kvs:
-        kvs = list(inherited_kvs) + [
+        arch_key_prefix = _gguf_str("general.architecture")
+        has_arch = any(kv.startswith(arch_key_prefix) for kv in inherited_kvs)
+        kvs = list(inherited_kvs)
+        if not has_arch:
+            kvs.insert(0, _kv_str("general.architecture", architecture))
+        kvs.extend([
             _kv_u32("general.alignment", alignment),
             _kv_str("qwen4_ja_kit.preset", preset_label),
             _kv_u32("qwen4_ja_kit.rows_zeroed", rows_zeroed),
-        ]
+        ])
     else:
         kvs = [
             _kv_str("general.architecture", architecture),
@@ -483,6 +696,7 @@ def extract_standalone_head_gguf(
     compute_hash: bool = True,
 ) -> Dict[str, object]:
     """Extract and patch ONLY `output.weight` into a compact standalone GGUF v3 file."""
+    _assert_distinct_paths([src_gguf], [out_gguf])
     info = inspect_gguf_tensor(src_gguf, tensor_name=tensor_name)
     ne0 = int(info["ne0"])
     ne1 = int(info["ne1"])
@@ -490,6 +704,7 @@ def extract_standalone_head_gguf(
     row_bytes = int(info["row_bytes"])
     total_bytes = int(info["total_bytes"])
     abs_offset = int(info["abs_offset"])
+    clean_ban_ids = _validate_row_ids(ban_ids, ne1, label="ban_ids")
 
     inherited_kvs = _read_raw_kv_entries(src_gguf)
     header = build_standalone_head_header(
@@ -499,13 +714,12 @@ def extract_standalone_head_gguf(
         ttype=ttype,
         architecture=str(info["architecture"]),
         preset_label=preset_label,
-        rows_zeroed=len(ban_ids),
+        rows_zeroed=len(clean_ban_ids),
         inherited_kvs=inherited_kvs,
     )
 
-    out_gguf.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_gguf.with_suffix(out_gguf.suffix + ".part")
-    ban_set = set(ban_ids)
+    tmp_path = _make_temp_path(out_gguf)
+    ban_set = set(clean_ban_ids)
 
     try:
         with open(src_gguf, "rb") as fin, open(tmp_path, "wb") as fout:
@@ -514,11 +728,13 @@ def extract_standalone_head_gguf(
             sha_before, sha_after = _stream_patch_tensor(
                 fin, fout, ne1=ne1, row_bytes=row_bytes, ban_set=ban_set, compute_hash=compute_hash
             )
+            fout.flush()
+            os.fsync(fout.fileno())
         expected_size = len(header) + total_bytes
         actual_size = tmp_path.stat().st_size
         if actual_size != expected_size:
             raise IOError(f"Output size mismatch: expected {expected_size}, got {actual_size}")
-        tmp_path.replace(out_gguf)
+        os.replace(tmp_path, out_gguf)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -542,8 +758,8 @@ def extract_standalone_head_gguf(
         "dims": [ne0, ne1],
         "row_bytes": row_bytes,
         "rows_total": ne1,
-        "rows_zeroed": len(ban_ids),
-        "rows_untouched": ne1 - len(ban_ids),
+        "rows_zeroed": len(clean_ban_ids),
+        "rows_untouched": ne1 - len(clean_ban_ids),
         "header_bytes": len(header),
         "tensor_bytes": total_bytes,
         "output_bytes": expected_size,
@@ -563,8 +779,7 @@ def patch_full_gguf(
     compute_hash: bool = True,
 ) -> Dict[str, object]:
     """Stream-copy a full GGUF while zeroing ONLY the banned rows of `output.weight`."""
-    if src_gguf.resolve() == out_gguf.resolve():
-        raise ValueError("--out must be different from --gguf (use --in-place --yes-in-place to edit in place)")
+    _assert_distinct_paths([src_gguf], [out_gguf])
 
     info = inspect_gguf_tensor(src_gguf, tensor_name=tensor_name)
     ne0 = int(info["ne0"])
@@ -573,10 +788,10 @@ def patch_full_gguf(
     total_bytes = int(info["total_bytes"])
     abs_offset = int(info["abs_offset"])
     file_size = int(info["file_size"])
+    clean_ban_ids = _validate_row_ids(ban_ids, ne1, label="ban_ids")
 
-    out_gguf.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_gguf.with_suffix(out_gguf.suffix + ".part")
-    ban_set = set(ban_ids)
+    tmp_path = _make_temp_path(out_gguf)
+    ban_set = set(clean_ban_ids)
 
     def _copy_exact(fin, fout, n_bytes: int) -> None:
         rem = n_bytes
@@ -598,11 +813,13 @@ def patch_full_gguf(
             # 3. Verbatim bytes after output.weight
             tail_bytes = file_size - (abs_offset + total_bytes)
             _copy_exact(fin, fout, tail_bytes)
+            fout.flush()
+            os.fsync(fout.fileno())
 
         actual_size = tmp_path.stat().st_size
         if actual_size != file_size:
             raise IOError(f"Patched GGUF size mismatch: expected {file_size}, got {actual_size}")
-        tmp_path.replace(out_gguf)
+        os.replace(tmp_path, out_gguf)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -615,8 +832,8 @@ def patch_full_gguf(
         "dims": [ne0, ne1],
         "row_bytes": row_bytes,
         "rows_total": ne1,
-        "rows_zeroed": len(ban_ids),
-        "rows_untouched": ne1 - len(ban_ids),
+        "rows_zeroed": len(clean_ban_ids),
+        "rows_untouched": ne1 - len(clean_ban_ids),
         "tensor_bytes": total_bytes,
         "output_bytes": file_size,
         "output_path": str(out_gguf),
@@ -639,6 +856,7 @@ def patch_gguf_in_place(
     row_bytes = int(info["row_bytes"])
     total_bytes = int(info["total_bytes"])
     abs_offset = int(info["abs_offset"])
+    clean_ban_ids = _validate_row_ids(ban_ids, ne1, label="ban_ids")
     zero_row = b"\x00" * row_bytes
 
     def _hash_tensor(f) -> str:
@@ -655,7 +873,7 @@ def patch_gguf_in_place(
 
     with open(gguf_path, "r+b") as f:
         sha_before = _hash_tensor(f) if compute_hash else None
-        for tid in ban_ids:
+        for tid in clean_ban_ids:
             f.seek(abs_offset + tid * row_bytes)
             f.write(zero_row)
         f.flush()
@@ -669,8 +887,8 @@ def patch_gguf_in_place(
         "dims": [ne0, ne1],
         "row_bytes": row_bytes,
         "rows_total": ne1,
-        "rows_zeroed": len(ban_ids),
-        "rows_untouched": ne1 - len(ban_ids),
+        "rows_zeroed": len(clean_ban_ids),
+        "rows_untouched": ne1 - len(clean_ban_ids),
         "tensor_bytes": total_bytes,
         "output_path": str(gguf_path),
         "tensor_sha256_before": sha_before,
@@ -690,7 +908,8 @@ def verify_patched_gguf(
     ne1 = int(info["ne1"])
     row_bytes = int(info["row_bytes"])
     abs_offset = int(info["abs_offset"])
-    ban_set = set(ban_ids)
+    clean_ban_ids = _validate_row_ids(ban_ids, ne1, label="ban_ids")
+    ban_set = set(clean_ban_ids)
     zero_row = b"\x00" * row_bytes
 
     banned_zero = 0
@@ -780,7 +999,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--preset",
         choices=("ja-strict", "ja-zh-only", "ja-scripts-only", "ja-strict-plus-extra"),
         default="ja-strict",
-        help="Hard-ban preset: ja-strict (default, 50,822 tokens on Qwen4), ja-zh-only (Chinese-only, keeps Hangul & Cyrillic), ja-scripts-only, or ja-strict-plus-extra",
+        help="Hard-ban preset: ja-strict (default, 50,798 tokens on Qwen4), ja-zh-only (Chinese-only, keeps Hangul & Cyrillic), ja-scripts-only, or ja-strict-plus-extra",
     )
     ap.add_argument("--keep-cyrillic", action="store_true", help="Do not zero Cyrillic tokens (Russian/Ukrainian/etc.)")
     ap.add_argument("--keep-hangul", action="store_true", help="Do not zero Hangul tokens (Korean)")
@@ -805,6 +1024,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.in_place and not args.yes_in_place:
         ap.error("--in-place modifies the source GGUF directly; pass --yes-in-place to confirm.")
+
+    resolved_vsrc = gbl.resolve_vocab_source_path(args.vocab_source) if args.vocab_source is not None else None
+    _assert_distinct_paths(
+        [args.gguf, args.vocab_source, resolved_vsrc, args.ban_file, args.extra_zh_phrases],
+        [args.extract_head_gguf, args.out],
+    )
 
     info = inspect_gguf_tensor(args.gguf, tensor_name=args.tensor_name)
     n_vocab = int(info["ne1"])

@@ -1,8 +1,8 @@
 diff --git a/terminal/serve/server.py b/terminal/serve/server.py
-index a8fad5e..de3a322 100644
+index 1091a01..97017a4 100644
 --- a/terminal/serve/server.py
 +++ b/terminal/serve/server.py
-@@ -9949,9 +9949,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
+@@ -10102,9 +10102,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
          # missing shard or a plugin would break the promise the flag makes.
          env = child_env(cfg, offline=a.offline)
          configure_batch_telemetry_env(env, cfg, a.batch_telemetry)
@@ -20,10 +20,10 @@ index a8fad5e..de3a322 100644
          lazy = a.lazy or cfg.get("lazy_load") is True
          for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
 diff --git a/terminal/serve/server_parts/http_api.py b/terminal/serve/server_parts/http_api.py
-index f092b06..7a8e45a 100644
+index 47e141f..06b1f3f 100644
 --- a/terminal/serve/server_parts/http_api.py
 +++ b/terminal/serve/server_parts/http_api.py
-@@ -15,6 +15,7 @@ from strata_control import engine_component
+@@ -16,6 +16,7 @@ from strata_control import engine_component
  from strata_control import reader_room
  from strata_control import hipblaslt_tuning
  
@@ -31,7 +31,7 @@ index f092b06..7a8e45a 100644
  from serve.server_parts.base import LOOPBACK_NAMES
  
  
-@@ -513,16 +514,19 @@ def apply_saved_tuning(cfg: dict, *, say=None) -> dict:
+@@ -515,16 +516,19 @@ def apply_saved_tuning(cfg: dict, *, say=None) -> dict:
          return cfg
  
  
@@ -53,9 +53,9 @@ index f092b06..7a8e45a 100644
      for alias, canon in SAMPLING_ALIASES.items():      # #1819: llama.cpp's names for the same two fields
          if block.get(alias) is not None:
              if block.get(canon) is not None:
-@@ -578,6 +582,30 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
-                 raise SystemExit(f"[strata] config sampling.experimental_speed_projection={value!r}: expected true or "
-                                  "false (the default for requests that leave it out, when the engine has the vector)")
+@@ -592,6 +596,32 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
+             if not isinstance(value, bool):
+                 raise SystemExit(f"[strata] config sampling.loop_cd_thinking={value!r}: expected true or false")
              out[key] = value
 +        elif key == "logit_bias":
 +            try:
@@ -72,7 +72,7 @@ index f092b06..7a8e45a 100644
 +                base = Path(config_path).resolve().parent if config_path else Path(cfg.get("cwd") or ".")
 +                p = (base / p).resolve()
 +            try:
-+                raw = json.loads(p.read_text(encoding="utf-8"))
++                raw = json.loads(p.read_text(encoding="utf-8-sig"))
 +            except (OSError, ValueError) as e:
 +                raise SystemExit(f"[strata] config sampling.logit_bias_file={str(p)!r}: cannot read JSON ({e})") from None
 +            try:
@@ -81,6 +81,8 @@ index f092b06..7a8e45a 100644
 +                raise SystemExit(f"[strata] config sampling.logit_bias_file={str(p)!r}: {e}") from None
 +            if normalized:
 +                out["logit_bias"] = normalized
++            else:
++                print(f"[strata] warning: config sampling.logit_bias_file={str(p)!r} normalized to empty bias dict", flush=True)
          else:
              print(f"[strata] config sampling.{key}={value!r}: unknown key, ignored", flush=True)
      return out

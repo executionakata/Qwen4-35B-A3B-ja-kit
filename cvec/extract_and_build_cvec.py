@@ -4,20 +4,23 @@ Gram-Schmidt orthogonalized control vectors (cvec.gguf) compatible with Strata &
 
 How it works:
   1. Tokenizes each contrastive bucket (`ja_clean`, `en_drift`, `zh_drift`, `ja_tech_preserve`)
-     using the model's tokenizer (up to 4096 tokens per bucket so each runs as a single prefill chunk).
+     using the model's tokenizer (up to 3800 tokens per bucket so each runs as a single prefill chunk).
   2. Runs `strata.exe --serve` with `STRATA_DUMP_MOE_INPUT=<prefix>` and `STRATA_DUMP_MOE_LAYER=all`,
      which dumps exact [T, N=2048] float32 activations (`m.mixed`) at every layer l=0..39.
   3. Maps layer `l+1`'s input activation (`m.mixed` after layer `l`'s FFN + HC write) to `direction.<l>`
-     (for l = 1..38; layer 39 uses layer 39's own activation as fallback).
-  4. Computes two standard llama.cpp / Strata control-vector GGUFs:
-     - `project` mode (`h <- h - s (h . v) v`):
+     (for l = 1..38; layer 39 reuses layer 39's own activation as a fallback — note in stats).
+  4. Computes two control-vector GGUFs:
+     - `project` mode (`qwen4_ja_project_gs.gguf`, **Strata `--cvec-mode project` ONLY**:
+       `h <- h - s (h . v) v`):
        Builds the drift direction `u_l = mean(H_drift) - mean(H_ja_clean)`, then applies
        Gram-Schmidt orthogonalization against `mean(H_ja_clean)`, `mean(H_ja_tech_preserve)`,
        and the top-K principal components of clean Japanese + technical Japanese so projecting
        out `v_l` erases English/Chinese drift with minimal distortion to Japanese & coding terms.
-     - `add` mode (`h <- h + d`):
-       Builds unit-normalized `mean(H_ja_clean) - mean(H_drift)` scaled by per-layer residual norm
-       calibration (user controls final strength via `--control-vector-scaled FILE:SCALE`).
+       WARNING: Do NOT pass `qwen4_ja_project_gs.gguf` to upstream `llama.cpp` additive CVEC
+       (`h <- h + s * v`), because `v_l` points TOWARD drift and additive scaling would amplify it!
+     - `add` mode (`qwen4_ja_add.gguf`, experimental):
+       Builds unit-normalized `-u_raw` (opposite sign, pointing toward clean Japanese). Not
+       residual-norm calibrated and not yet empirically tuned for upstream `llama.cpp`.
 
 Zero third-party dependencies beyond `numpy`.
 License: Apache-2.0
@@ -31,6 +34,8 @@ import pathlib
 import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from typing import Dict, List, Tuple
 
@@ -66,9 +71,13 @@ def write_cvec_gguf(
     ]
 
     tensor_names = sorted(directions.keys())
+    if not tensor_names:
+        raise ValueError("Cannot write empty control vector GGUF (no layer directions)")
     tensors: List[Tuple[str, np.ndarray]] = []
     for l in tensor_names:
         arr = np.ascontiguousarray(directions[l], dtype="<f4").reshape(-1)
+        if arr.size == 0 or not np.isfinite(arr).all():
+            raise ValueError(f"Invalid or non-finite direction vector for layer {l}")
         tensors.append((f"direction.{l}", arr))
 
     header = bytearray()
@@ -96,14 +105,23 @@ def write_cvec_gguf(
     header += b"\x00" * pad0
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, "wb") as f:
-        f.write(header)
-        for _, arr in tensors:
-            raw = arr.tobytes()
-            f.write(raw)
-            pad = (DEFAULT_ALIGN - (len(raw) % DEFAULT_ALIGN)) % DEFAULT_ALIGN
-            if pad:
-                f.write(b"\x00" * pad)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp", dir=str(out_path.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(header)
+            for _, arr in tensors:
+                raw = arr.tobytes()
+                f.write(raw)
+                pad = (DEFAULT_ALIGN - (len(raw) % DEFAULT_ALIGN)) % DEFAULT_ALIGN
+                if pad:
+                    f.write(b"\x00" * pad)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def load_strata_tokenizer(strata_terminal_dir: pathlib.Path, tokenizer_dir: pathlib.Path):
@@ -149,9 +167,10 @@ def dump_bucket_activations(
         "--expert-cache", "--adapt-every", "--pcie-frac", "--suffix-draft",
         "--prompt-cache", "--max-context", "--prefill", "--prompt-cache-every",
         "--short-read", "--conversation-cache-mib", "--eos-ids", "--kv", "--kv-resident",
-        "--control-vector", "--control-vector-scaled", "--control-vector-layer-range",
+        "--control-vector", "--control-vector-scaled",
         "--cvec-mode", "--cvec-dir",
     }
+    drop_val2 = {"--control-vector-layer-range"}
     drop_flag = {"--serve", "--vision", "--resident-experts", "--resident-cpu-experts", "--prefill-head-alias"}
 
     base = list(cfg["args"])
@@ -159,11 +178,19 @@ def dump_bucket_activations(
     i = 0
     while i < len(base):
         x = base[i]
-        if x in drop_flag:
+        flag_name = x.split("=", 1)[0]
+        has_eq = "=" in x
+        if flag_name in drop_flag:
             i += 1
             continue
-        if x in drop_val:
-            i += 2
+        if flag_name in drop_val2:
+            if has_eq:
+                i += 2 if (i + 1 < len(base) and not base[i + 1].startswith("-")) else 1
+            else:
+                i += 3
+            continue
+        if flag_name in drop_val:
+            i += 1 if has_eq else 2
             continue
         cleaned.append(x)
         i += 1
@@ -193,6 +220,8 @@ def dump_bucket_activations(
 
     stderr_path = dump_prefix.with_suffix(".stderr.txt")
     t0 = time.perf_counter()
+    timeout_s = 600.0
+    timed_out = threading.Event()
     with open(stderr_path, "w", encoding="utf-8") as errf:
         proc = subprocess.Popen(
             args,
@@ -204,25 +233,56 @@ def dump_bucket_activations(
             env=env,
             bufsize=1,
         )
-        ready = False
-        for line in proc.stdout:
-            if line.startswith("READY"):
-                ready = True
-                break
-        if not ready:
-            rc = proc.wait()
-            raise RuntimeError(f"strata.exe exited before READY (rc={rc}); see {stderr_path}")
 
-        proc.stdin.write("GEN 1 " + ",".join(map(str, ids)) + "\n")
-        proc.stdin.flush()
-        done_line = None
-        for line in proc.stdout:
-            if line.startswith(("DONE", "ERR")):
-                done_line = line.strip()
-                break
-        proc.stdin.write("QUIT\n")
-        proc.stdin.flush()
-        proc.wait(timeout=120)
+        def _watchdog() -> None:
+            if proc.poll() is None:
+                timed_out.set()
+                proc.kill()
+
+        timer = threading.Timer(timeout_s, _watchdog)
+        timer.daemon = True
+        timer.start()
+        try:
+            ready = False
+            for line in proc.stdout:
+                if line.startswith("READY"):
+                    ready = True
+                    break
+            if timed_out.is_set():
+                raise TimeoutError(f"strata.exe timed out waiting for READY after {timeout_s:.0f}s; see {stderr_path}")
+            if not ready:
+                rc = proc.wait(timeout=30)
+                raise RuntimeError(f"strata.exe exited before READY (rc={rc}); see {stderr_path}")
+
+            # Reset watchdog budget for the prefill/dump phase after READY
+            timer.cancel()
+            timer = threading.Timer(timeout_s, _watchdog)
+            timer.daemon = True
+            timer.start()
+
+            proc.stdin.write("GEN 1 " + ",".join(map(str, ids)) + "\n")
+            proc.stdin.flush()
+            done_line = None
+            for line in proc.stdout:
+                if line.startswith(("DONE", "ERR")):
+                    done_line = line.strip()
+                    break
+            if timed_out.is_set():
+                raise TimeoutError(f"strata.exe timed out waiting for DONE after {timeout_s:.0f}s; see {stderr_path}")
+            try:
+                proc.stdin.write("QUIT\n")
+                proc.stdin.flush()
+            except OSError:
+                pass
+            proc.wait(timeout=120)
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    pass
 
     if not done_line or not done_line.startswith("DONE"):
         raise RuntimeError(f"Unexpected engine reply {done_line!r}; see {stderr_path}")
@@ -232,9 +292,19 @@ def dump_bucket_activations(
 def read_dump_layer(prefix: pathlib.Path, layer: int) -> np.ndarray:
     p = pathlib.Path(f"{prefix}.L{layer}")
     with open(p, "rb") as f:
-        T, N, K = struct.unpack("<3q", f.read(24))
-        arr = np.fromfile(f, dtype="<f4", count=T * N).reshape(T, N)
-    return arr.astype(np.float64)
+        hdr = f.read(24)
+        if len(hdr) != 24:
+            raise EOFError(f"Truncated dump header in {p}")
+        T, N, _K = struct.unpack("<3q", hdr)
+        if T <= 0 or N <= 0:
+            raise ValueError(f"Invalid dump shape T={T}, N={N} in {p}")
+        arr = np.fromfile(f, dtype="<f4", count=T * N)
+        if arr.size != T * N:
+            raise EOFError(f"Truncated dump payload in {p}: got {arr.size} floats, expected {T * N}")
+    mat = arr.reshape(T, N).astype(np.float64)
+    if not np.isfinite(mat).all():
+        raise ValueError(f"Non-finite activations in {p}")
+    return mat
 
 
 def gram_schmidt_orthogonalize(vec: np.ndarray, basis_rows: List[np.ndarray]) -> np.ndarray:
@@ -285,6 +355,9 @@ def build_vectors(
         H_en = read_dump_layer(dump_dir / "en_drift", src_layer)[skip_first_tokens:]
         H_zh = read_dump_layer(dump_dir / "zh_drift", src_layer)[skip_first_tokens:]
         H_tech = read_dump_layer(dump_dir / "ja_tech_preserve", src_layer)[skip_first_tokens:]
+        for bname, mat in (("ja_clean", H_ja), ("en_drift", H_en), ("zh_drift", H_zh), ("ja_tech_preserve", H_tech)):
+            if mat.shape[0] < 2:
+                raise ValueError(f"Bucket {bname} layer {src_layer} has too few tokens after skip={skip_first_tokens}: {mat.shape}")
 
         mu_ja = H_ja.mean(axis=0)
         mu_en = H_en.mean(axis=0)
@@ -328,6 +401,9 @@ def build_vectors(
         proj_dirs[l] = v_proj_unit.astype(np.float32)
         en_proj_dirs[l] = v_en_unit.astype(np.float32)
         add_dirs[l] = d_add_unit.astype(np.float32)
+        for dname, dvec in (("project_gs", proj_dirs[l]), ("en_project_gs", en_proj_dirs[l]), ("add", add_dirs[l])):
+            if not np.isfinite(dvec).all():
+                raise ValueError(f"Non-finite direction vector produced for {dname} layer {l}")
 
         layer_stats.append({
             "layer": l,
@@ -367,8 +443,8 @@ def build_vectors(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Extract Qwen4 activations via Strata and build Japanese cvec.gguf.")
-    ap.add_argument("--config", required=True, type=pathlib.Path, help="Strata run config JSON")
-    ap.add_argument("--strata-terminal", required=True, type=pathlib.Path, help="Path to Strata/terminal")
+    ap.add_argument("--config", type=pathlib.Path, default=None, help="Strata run config JSON (required unless --skip-extract)")
+    ap.add_argument("--strata-terminal", type=pathlib.Path, default=None, help="Path to Strata/terminal (required unless --skip-extract)")
     ap.add_argument(
         "--corpus",
         type=pathlib.Path,
@@ -381,10 +457,14 @@ def main() -> None:
     ap.add_argument("--skip-extract", action="store_true", help="Reuse existing dumps in --dump-dir")
     args = ap.parse_args()
 
-    cfg = json.loads(args.config.read_text(encoding="utf-8-sig"))
-    corpus = json.loads(args.corpus.read_text(encoding="utf-8"))["buckets"]
+    dump_dir = args.dump_dir.resolve()
+    out_dir = args.out_dir.resolve()
 
     if not args.skip_extract:
+        if args.config is None or args.strata_terminal is None:
+            ap.error("--config and --strata-terminal are required unless --skip-extract is set.")
+        cfg = json.loads(args.config.read_text(encoding="utf-8-sig"))
+        corpus = json.loads(args.corpus.read_text(encoding="utf-8"))["buckets"]
         tok = load_strata_tokenizer(args.strata_terminal, pathlib.Path(cfg["tokenizer"]))
         for name in ("ja_clean", "en_drift", "zh_drift", "ja_tech_preserve"):
             text = "\n\n".join(corpus[name])
@@ -392,9 +472,9 @@ def main() -> None:
             if len(ids) < 128:
                 raise SystemExit(f"Bucket {name} too short: {len(ids)} tokens")
             print(f"[extract] bucket={name} tokens={len(ids)}", flush=True)
-            dump_bucket_activations(cfg, ids, args.dump_dir / name, gpu_experts=args.gpu_experts)
+            dump_bucket_activations(cfg, ids, dump_dir / name, gpu_experts=args.gpu_experts)
 
-    summary = build_vectors(args.dump_dir, args.out_dir, preserve_pcs=args.preserve_pcs)
+    summary = build_vectors(dump_dir, out_dir, preserve_pcs=args.preserve_pcs)
     print("\nTop 10 layers by drift separation SNR (Gram-Schmidt project mode):")
     top = sorted(summary["layer_stats"], key=lambda r: r["snr"], reverse=True)[:10]
     for r in top:

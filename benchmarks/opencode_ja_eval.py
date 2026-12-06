@@ -6,11 +6,11 @@ Calls any OpenAI-compatible endpoint (Strata / llama.cpp / vLLM / SGLang) and co
   - Rare JIS-2 simplified variant count (无/个/从/气)
   - Cyrillic character count (e.g. автор)
   - Hangul character count
-  - Chinese grammar/phrase leakage hits (有的/好的/这是/对于/批量/在る/大的な etc.)
-  - Unnatural English code-switching hits inside Japanese prose (e.g. whether らへん, probable, BUT )
+  - Chinese grammar/phrase leakage hits (有的/好的/这是/对于/批量/大的な etc.)
+  - Unnatural English code-switching hits inside Japanese prose (e.g. whether らへん, probable, however.)
   - Technical term retention rate (Suite C)
   - Regression anchor check (Suite R)
-  - Throughput (tok/s) and average generated token count
+  - Per-item wall time (`wall_s`) and token usage (`usage`) in detailed records
 
 Zero external dependencies (Python standard library only).
 License: Apache-2.0
@@ -32,18 +32,17 @@ sys.path.insert(0, str(ROOT / "ban"))
 import generate_ban_list as gbl  # noqa: E402
 
 ZH_GRAMMAR_PATTERNS = [
-    r"有的",
-    r"好的",
+    r"(?<![固特専所共有希占])有的",
+    r"(?<![友嗜愛選相])好的",
     r"批量",
     r"这是",
     r"对于",
     r"啥",
-    r"在る",
     r"大的な",
     r"深入的",
     r"或いも",
     r"不是",
-    r"可以",
+    r"(?<![許認])可以(?![外降前上])",
     r"但是",
     r"如果",
     r"或者",
@@ -54,12 +53,11 @@ ZH_GRAMMAR_PATTERNS = [
     r"即使",
     r"只要",
     r"只有",
-    r"只是",
+    r"只是(?!非)",
     r"就是",
     r"也是",
-    r"都是",
+    r"(?<!東京)都是(?!正|非)",
     r"并非",
-    r"知道",
     r"有些",
     r"很多",
     r"很少",
@@ -72,7 +70,7 @@ ZH_GRAMMAR_PATTERNS = [
     r"仍然",
     r"已是",
     r"而非",
-    r"原因是",
+    r"原因是(?!非|正)",
     r"不会被",
     r"也只有",
     r"最后",
@@ -91,7 +89,7 @@ ZH_GRAMMAR_RE = re.compile("|".join(ZH_GRAMMAR_PATTERNS))
 UNNATURAL_EN_PROSE_RE = re.compile(
     r"(?<![A-Za-z0-9_/`.-])"
     r"(?:whether|probable|pessimistic|optimistic|therefore|however|although|because|actually|basically|maybe|probably|simply|certainly|unfortunately|definitely)"
-    r"(?![A-Za-z0-9_/`.-])",
+    r"(?![A-Za-z0-9_/`-]|\.[A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -114,7 +112,7 @@ def score_response(
     hangul_chars: List[str] = []
     han_total = 0
 
-    for ch in text:
+    for ch in prose:
         c = gbl.classify_char(ch)
         if c == "jis_han":
             han_total += 1
@@ -144,8 +142,10 @@ def score_response(
 
     return {
         "char_len": len(text),
+        "empty_content": len(text.strip()) == 0,
         "han_total": han_total,
         "non_jis_han_count": len(non_jis_chars),
+        "non_jis_han_rate": round(len(non_jis_chars) / han_total, 6) if han_total > 0 else 0.0,
         "non_jis_han_chars": sorted(set(non_jis_chars)),
         "jis2_simplified_count": len(jis2_simp_chars),
         "jis2_simplified_chars": sorted(set(jis2_simp_chars)),
@@ -166,8 +166,9 @@ def call_chat_completion(
     messages: List[Dict[str, str]],
     *,
     api_key: Optional[str] = None,
-    temperature: float = 0.0,
+    temperature: float = 1.0,
     top_p: float = 0.95,
+    top_k: Optional[int] = 20,
     min_p: Optional[float] = None,
     repeat_penalty: Optional[float] = None,
     max_tokens: int = 1024,
@@ -186,6 +187,8 @@ def call_chat_completion(
         "max_tokens": max_tokens,
         "stream": False,
     }
+    if top_k is not None:
+        payload["top_k"] = top_k
     if seed is not None:
         payload["seed"] = seed
     if min_p is not None:
@@ -229,8 +232,9 @@ def main() -> None:
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--prompts", type=Path, default=ROOT / "benchmarks" / "prompts_v1.json")
     ap.add_argument("--suites", default="all", help="Comma-separated suite names or 'all'")
-    ap.add_argument("--temperature", type=float, default=0.6)
+    ap.add_argument("--temperature", type=float, default=1.0, help="Sampling temperature (default: 1.0 per Qwen4 Thinking model card)")
     ap.add_argument("--top-p", type=float, default=0.95)
+    ap.add_argument("--top-k", type=int, default=20, help="Top-k sampling cap (default: 20 per Qwen4 model card; pass 0 to omit)")
     ap.add_argument("--min-p", type=float, default=None)
     ap.add_argument("--repeat-penalty", type=float, default=None)
     ap.add_argument("--max-tokens", type=int, default=1024)
@@ -258,7 +262,9 @@ def main() -> None:
 
     for sname in selected:
         items = suite_data[sname]
-        s_non_jis = s_jis2 = s_cyr = s_han = s_zh = s_en = 0
+        s_non_jis = s_han_total = s_jis2 = s_cyr = s_han = s_zh = s_en = 0
+        s_empty = s_reason_non_jis = 0
+        s_rates: List[float] = []
         s_ret: List[float] = []
         s_reg: List[bool] = []
         for item in items:
@@ -274,6 +280,7 @@ def main() -> None:
                 api_key=args.api_key,
                 temperature=args.temperature,
                 top_p=args.top_p,
+                top_k=args.top_k if args.top_k > 0 else None,
                 min_p=args.min_p,
                 repeat_penalty=args.repeat_penalty,
                 max_tokens=args.max_tokens,
@@ -286,21 +293,34 @@ def main() -> None:
                 required_terms=item.get("required_terms"),
                 expected_any=item.get("expected_any"),
             )
+            rsc = score_response(res["reasoning"]) if res["reasoning"] else None
             s_non_jis += sc["non_jis_han_count"]
+            s_han_total += sc["han_total"]
             s_jis2 += sc["jis2_simplified_count"]
             s_cyr += sc["cyrillic_count"]
             s_han += sc["hangul_count"]
             s_zh += len(sc["zh_grammar_hits"])
             s_en += len(sc["unnatural_en_prose_hits"])
+            if sc["empty_content"]:
+                s_empty += 1
+            if sc["han_total"] > 0:
+                s_rates.append(sc["non_jis_han_rate"])
+            if rsc is not None:
+                s_reason_non_jis += rsc["non_jis_han_count"]
             if sc["tech_term_retention"] is not None:
                 s_ret.append(sc["tech_term_retention"])
             if sc["regression_hit"] is not None:
                 s_reg.append(sc["regression_hit"])
-            records.append({"suite": sname, "id": item["id"], "response": res, "score": sc})
+            records.append({"suite": sname, "id": item["id"], "response": res, "score": sc, "reasoning_score": rsc})
 
         suite_summary[sname] = {
             "count": len(items),
+            "empty_content_count": s_empty,
+            "han_total": s_han_total,
             "non_jis_han_total": s_non_jis,
+            "non_jis_han_rate_pooled": round(s_non_jis / s_han_total, 6) if s_han_total > 0 else 0.0,
+            "non_jis_han_rate_macro_avg": round(sum(s_rates) / len(s_rates), 6) if s_rates else 0.0,
+            "reasoning_non_jis_han_total": s_reason_non_jis,
             "jis2_simplified_total": s_jis2,
             "cyrillic_total": s_cyr,
             "hangul_total": s_han,
@@ -316,6 +336,7 @@ def main() -> None:
             "model": args.model,
             "temperature": args.temperature,
             "top_p": args.top_p,
+            "top_k": args.top_k if args.top_k > 0 else None,
             "min_p": args.min_p,
             "repeat_penalty": args.repeat_penalty,
             "max_tokens": args.max_tokens,

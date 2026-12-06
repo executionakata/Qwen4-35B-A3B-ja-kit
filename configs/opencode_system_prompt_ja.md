@@ -8,6 +8,6 @@ Place the short anchor below at the **very end** of your system instructions (or
 ```markdown
 ## Output Language Policy (Strict)
 - ユーザーへの説明・報告・要約・結論は、必ず自然で正確な**現代日本語**（常体または丁寧体で統一）で記述してください。
-- 簡体字・中国語由来の表現（例: 「有的」「好的」「这是」「对于」「大的な」「批量」「在る」等）、キリル文字、不自然な英単語の混在（例: 「probable」「whether らへん」「pessimistic すぎ」）は一切使用しないでください。
+- 簡体字・中国語由来の表現（例: 「有的」「好的」「这是」「对于」「大的な」「批量」等）、キリル文字、不自然な英単語の混在（例: 「probable」「whether らへん」「pessimistic すぎ」）は一切使用しないでください。
 - 技術用語・コマンド・ファイルパス・識別子・ログ引用（例: `apt-get`, `git status`, `/usr/share/wordlists/rockyou.txt`, `CUDA_VISIBLE_DEVICES` 等）は無理に翻訳せず、そのまま英語表記・バッククォートで正確に記載してください。
 ```

@@ -17,74 +17,22 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import os
 import re
 import struct
+import tempfile
 from pathlib import Path
 from typing import Dict, Iterable, List, Set, Tuple
 
-# Chinese-only multi-character tokens composed exclusively of JIS-valid kanji
-# that do NOT appear as valid Japanese words or substrings of common Japanese words.
+# Strictly audited Chinese-only multi-character tokens composed exclusively of JIS-valid kanji
+# that rarely collide with modern Japanese words/compounds.
 # Every entry is matched by EXACT token text (never substring) to avoid collateral damage.
-SAFE_ZH_ONLY_EXACT_TOKENS: Tuple[str, ...] = (
-    "有的",
-    "好的",
-    "批量",
-    "不是",
-    "可以",
-    "但是",
-    "如果",
-    "或者",
-    "而且",
-    "然后",
-    "比如",
-    "并且",
-    "即使",
-    "只要",
-    "只有",
-    "只是",
-    "就是",
-    "也是",
-    "都是",
-    "并非",
-    "知道",
-    "有些",
-    "一些",
-    "很多",
-    "很少",
-    "非常",
-    "因为",
-    "虽然",
-    "无论",
-    "不管",
-    "除了",
-    "以及",
-    "对于",
-    "关于",
-    "通过",
-    "这是",
-    "那是",
-    "这个",
-    "那个",
-    "这些",
-    "那些",
-    "什么",
-    "怎么",
-    "为什么",
-    "已经",
-    "还是",
-    "应该",
-    "需要",
-    "没有",
-    "不会",
-    "不能",
-    "可能",
-)
-
-# Strictly audited subset that cannot collide with valid Japanese words/compounds.
-# Excluded from the above raw candidates:
+# Excluded raw candidates that DO appear in everyday/technical Japanese:
 #   - 非常 (非常口 / 非常に), 需要 (需要と供給), 不能 (不能), 可能 (可能性),
-#     深入 (深入り), 所以 (所以), 依然 (依然として), 握手 (handshake in ZH IT jargon,
-#     but common everyday JA word), 无论/通过/已经/没有/不会/这是/对于 etc. already caught by non_jis_han.
+#     深入 (深入り), 所以 (所以), 依然 (依然として), 握手 (common everyday JA word),
+#     痛点 (medical/standard JA term), 想到 / 知道 (dictionary JA compounds),
+#     无论/通过/已经/没有/不会/这是/对于 etc. already caught by non_jis_han.
 STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "有的",
     "好的",
@@ -107,7 +55,6 @@ STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "也是",
     "都是",
     "并非",
-    "知道",
     "有些",
     "一些",
     "很多",
@@ -116,8 +63,6 @@ STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "除了",
     "以及",
     "那是",
-    "痛点",
-    "想到",
     "在前",
     "而不是",
     "因此",
@@ -271,11 +216,24 @@ JIS2_SIMPLIFIED_VARIANTS: Tuple[str, ...] = (
 )
 
 
+# 2010 revised Joyo Kanji (added via JIS X 0213, absent from CP932) plus common
+# Japanese place/person/culinary/traditional kanji that NEVER collide with Simplified Chinese.
+JA_SAFE_NON_CP932_KANJI: Set[str] = {
+    # 2010 Joyo Kanji official forms outside CP932
+    "剝", "頰", "塡", "𠮟",
+    # Common Japanese place/person/literary/food kanji outside CP932 (non-simplified)
+    "麴", "鷗", "驒", "彅", "𠮷", "醬", "麵", "禱", "瀆", "繫",
+    "瘦", "噓", "俱", "吞", "蟬", "搔", "潑", "醱", "萊", "嚙", "蠟", "俠", "軀", "喩",
+}
+
+
 def is_jis_char(ch: str, *, include_jis2004: bool = False) -> bool:
-    """Return True if `ch` is in JIS X 0208 (cp932).
+    """Return True if `ch` is in JIS X 0208 (cp932) or `JA_SAFE_NON_CP932_KANJI`.
     Optionally includes JIS X 0213 Level 3-4 (euc_jis_2004), though note that Level 3-4
     contains many Simplified Chinese forms (e.g., 构, 确, 极, 离, 种, 运, 达, 适, 众).
     """
+    if ch in JA_SAFE_NON_CP932_KANJI:
+        return True
     encs = ("cp932", "euc_jis_2004", "iso2022_jp_2004") if include_jis2004 else ("cp932",)
     for enc in encs:
         try:
@@ -305,99 +263,271 @@ def classify_char(ch: str, *, include_jis2004: bool = False) -> str:
     return "other"
 
 
-def _read_gguf_tokens(gguf_path: Path) -> List[Tuple[int, str, bool]]:
-    """Read tokenizer.ggml.tokens directly from a GGUF file (zero dependencies).
-    Returns list of (token_id, raw_bpe_or_text, is_gpt2_bpe_encoded).
+_GGUF_SCALAR_SIZES: Dict[int, int] = {
+    0: 1, 1: 1, 7: 1,
+    2: 2, 3: 2,
+    4: 4, 5: 4, 6: 4,
+    10: 8, 11: 8, 12: 8,
+}
+
+
+_GGUF_SPECIAL_ID_KEYS: Set[str] = {
+    "tokenizer.ggml.bos_token_id",
+    "tokenizer.ggml.eos_token_id",
+    "tokenizer.ggml.unk_token_id",
+    "tokenizer.ggml.pad_token_id",
+    "tokenizer.ggml.eot_token_id",
+    "tokenizer.ggml.sep_token_id",
+    "tokenizer.ggml.cls_token_id",
+    "tokenizer.ggml.mask_token_id",
+}
+# GGUF llama_token_type values for non-normal special/control tokens:
+# 2 = UNKNOWN, 3 = CONTROL, 5 = UNUSED (1 = NORMAL, 4 = USER_DEFINED, 6 = BYTE)
+_GGUF_SPECIAL_TOKEN_TYPES: Set[int] = {2, 3, 5}
+
+
+def _read_gguf_tokens_and_specials(gguf_path: Path) -> Tuple[List[Tuple[int, str, object]], Set[int]]:
+    """Read tokenizer.ggml.tokens and explicit special/control token IDs from a GGUF v2/v3 file.
+    Returns (entries, explicit_special_ids).
     """
+    def read_exact(f, n: int) -> bytes:
+        buf = f.read(n)
+        if len(buf) != n:
+            raise EOFError(f"Unexpected EOF reading {gguf_path}: expected {n} bytes, got {len(buf)}")
+        return buf
+
     with open(gguf_path, "rb") as f:
-        if f.read(4) != b"GGUF":
+        if read_exact(f, 4) != b"GGUF":
             raise ValueError(f"Not a GGUF file: {gguf_path}")
-        _ver, _n_tensors, n_kv = struct.unpack("<IQQ", f.read(20))
+        ver, _n_tensors, n_kv = struct.unpack("<IQQ", read_exact(f, 20))
+        if ver not in (2, 3):
+            raise ValueError(f"Unsupported GGUF version {ver} in {gguf_path}")
 
         def rstr() -> str:
-            n = struct.unpack("<Q", f.read(8))[0]
-            return f.read(n).decode("utf-8", errors="replace")
+            n = struct.unpack("<Q", read_exact(f, 8))[0]
+            return read_exact(f, n).decode("utf-8", errors="replace")
 
         def skip_val(vt: int) -> None:
-            if vt in (0, 1, 7):
-                f.seek(1, 1)
-            elif vt in (2, 3):
-                f.seek(2, 1)
-            elif vt in (4, 5, 6):
-                f.seek(4, 1)
-            elif vt in (10, 11, 12):
-                f.seek(8, 1)
+            if vt in _GGUF_SCALAR_SIZES:
+                f.seek(_GGUF_SCALAR_SIZES[vt], os.SEEK_CUR)
             elif vt == 8:
-                rstr()
+                n = struct.unpack("<Q", read_exact(f, 8))[0]
+                f.seek(n, os.SEEK_CUR)
             elif vt == 9:
-                et, cnt = struct.unpack("<IQ", f.read(12))
-                for _ in range(cnt):
-                    skip_val(et)
+                et, cnt = struct.unpack("<IQ", read_exact(f, 12))
+                if et in _GGUF_SCALAR_SIZES:
+                    f.seek(cnt * _GGUF_SCALAR_SIZES[et], os.SEEK_CUR)
+                else:
+                    for _ in range(cnt):
+                        skip_val(et)
             else:
                 raise ValueError(f"Unknown GGUF value type: {vt}")
 
         tokens: List[str] | None = None
+        token_types: List[int] | None = None
+        special_ids: Set[int] = set()
         tok_model = "gpt2"
         for _ in range(n_kv):
             k = rstr()
-            vt = struct.unpack("<I", f.read(4))[0]
+            vt = struct.unpack("<I", read_exact(f, 4))[0]
             if k == "tokenizer.ggml.model" and vt == 8:
                 tok_model = rstr()
             elif k == "tokenizer.ggml.tokens" and vt == 9:
-                et, cnt = struct.unpack("<IQ", f.read(12))
+                et, cnt = struct.unpack("<IQ", read_exact(f, 12))
                 if et != 8:
                     raise ValueError(f"Expected string array for tokens, got type {et}")
                 tokens = [rstr() for _ in range(cnt)]
+            elif k == "tokenizer.ggml.token_type" and vt == 9:
+                et, cnt = struct.unpack("<IQ", read_exact(f, 12))
+                if et == 5:  # INT32
+                    token_types = list(struct.unpack(f"<{cnt}i", read_exact(f, cnt * 4)))
+                elif et == 4:  # UINT32
+                    token_types = list(struct.unpack(f"<{cnt}I", read_exact(f, cnt * 4)))
+                else:
+                    raise ValueError(f"Expected INT32/UINT32 array for token_type, got type {et}")
+            elif k in _GGUF_SPECIAL_ID_KEYS and vt in (4, 5):
+                val = struct.unpack("<I" if vt == 4 else "<i", read_exact(f, 4))[0]
+                if val >= 0:
+                    special_ids.add(int(val))
             else:
                 skip_val(vt)
         if tokens is None:
             raise ValueError(f"tokenizer.ggml.tokens not found in {gguf_path}")
-        is_gpt2 = tok_model == "gpt2"
-        return [(i, s, is_gpt2) for i, s in enumerate(tokens)]
+        if token_types is not None:
+            if len(token_types) != len(tokens):
+                raise ValueError(
+                    f"tokenizer.ggml.token_type length ({len(token_types)}) != tokens length ({len(tokens)}) in {gguf_path}"
+                )
+            for idx, tt in enumerate(token_types):
+                if tt in _GGUF_SPECIAL_TOKEN_TYPES:
+                    special_ids.add(idx)
+        special_ids = {tid for tid in special_ids if 0 <= tid < len(tokens)}
+        decode_mode: object = True if tok_model == "gpt2" else ("metaspace" if tok_model == "llama" else False)
+        return [(i, s, decode_mode) for i, s in enumerate(tokens)], special_ids
 
 
-def load_vocab_entries(source: Path) -> Tuple[List[Tuple[int, str, bool]], int]:
-    """Load vocabulary from a tokenizer directory, vocab.json, tokenizer.json, or GGUF file.
-    Returns (entries, special_start_hint).
-    """
+def _read_gguf_tokens(gguf_path: Path) -> List[Tuple[int, str, object]]:
+    """Read tokenizer.ggml.tokens directly from a GGUF v2/v3 file (zero dependencies)."""
+    entries, _specials = _read_gguf_tokens_and_specials(gguf_path)
+    return entries
+
+
+def _detect_tokenizer_json_mode(data: dict) -> str:
+    """Detect whether a Hugging Face tokenizer.json uses GPT-2 ByteLevel BPE, Metaspace, or literal tokens."""
+    dec = data.get("decoder")
+    if isinstance(dec, dict):
+        dtype = str(dec.get("type", ""))
+        if dtype == "ByteLevel":
+            return "gpt2"
+        if dtype == "Metaspace":
+            return "metaspace"
+        if dtype in ("WordPiece", "CTC"):
+            return "literal"
+        if dtype == "Sequence" and isinstance(dec.get("decoders"), list):
+            types = [str(d.get("type", "")) for d in dec["decoders"] if isinstance(d, dict)]
+            if "ByteLevel" in types:
+                return "gpt2"
+            if "Metaspace" in types:
+                return "metaspace"
+    pre = data.get("pre_tokenizer")
+    if isinstance(pre, dict):
+        ptype = str(pre.get("type", ""))
+        if ptype == "ByteLevel":
+            return "gpt2"
+        if ptype == "Metaspace":
+            return "metaspace"
+        if ptype == "Sequence" and isinstance(pre.get("pretokenizers"), list):
+            types = [str(p.get("type", "")) for p in pre["pretokenizers"] if isinstance(p, dict)]
+            if "ByteLevel" in types:
+                return "gpt2"
+            if "Metaspace" in types:
+                return "metaspace"
+    return "gpt2"
+
+
+def resolve_vocab_source_path(source: Path) -> Path:
+    """Resolve a tokenizer directory to the concrete vocab file that will be opened."""
     if source.is_dir():
+        if (source / "tokenizer.json").exists():
+            return source / "tokenizer.json"
         if (source / "vocab.json").exists():
-            source = source / "vocab.json"
-        elif (source / "tokenizer.json").exists():
-            source = source / "tokenizer.json"
-        else:
-            raise FileNotFoundError(f"No vocab.json or tokenizer.json found in {source}")
+            return source / "vocab.json"
+        raise FileNotFoundError(f"No tokenizer.json or vocab.json found in {source}")
+    return source
+
+
+def load_vocab_with_specials(source: Path) -> Tuple[List[Tuple[int, str, object]], int, Set[int]]:
+    """Load vocabulary from a tokenizer directory, vocab.json, tokenizer.json, or GGUF file.
+    Returns (entries, special_start_hint, explicit_special_ids).
+
+    Each entry is (token_id, token_str, decode_mode) where decode_mode is:
+      - True / "gpt2"      : GPT-2 ByteLevel byte-unicode encoded string
+      - "metaspace"        : SentencePiece/Metaspace string (U+2581 -> ASCII space)
+      - False / "literal"  : Raw UTF-8 literal string (no U+2581 replacement)
+    """
+    source = resolve_vocab_source_path(source)
 
     if source.suffix.lower() == ".gguf":
-        entries = _read_gguf_tokens(source)
-        return entries, 248044 if len(entries) == 248320 else len(entries)
+        entries, gguf_specials = _read_gguf_tokens_and_specials(source)
+        if not entries:
+            raise ValueError(f"Empty vocabulary in {source}")
+        default_start = 248044 if len(entries) == 248320 else len(entries)
+        return entries, default_start, gguf_specials
 
-    data = json.loads(source.read_text(encoding="utf-8"))
+    data = json.loads(source.read_text(encoding="utf-8-sig"))
     if isinstance(data, dict) and "model" in data and isinstance(data["model"], dict) and "vocab" in data["model"]:
         vocab = data["model"]["vocab"]
-        added = {int(t["id"]) for t in data.get("added_tokens", []) if isinstance(t, dict) and "id" in t}
-        special_start = min(added) if added else len(vocab)
-        entries = [(int(tid), tok_str, True) for tok_str, tid in vocab.items()]
-        return entries, special_start
+        if not isinstance(vocab, dict) or not vocab:
+            raise ValueError(f"Empty or invalid model.vocab in {source}")
+        base_mode: object = _detect_tokenizer_json_mode(data)
+        if base_mode == "gpt2":
+            base_mode = True
+        u2b = unicode_to_bytes_map()
+        by_id: Dict[int, Tuple[int, str, object]] = {}
+        for tok_str, raw_tid in vocab.items():
+            if isinstance(raw_tid, bool) or not isinstance(raw_tid, int) or raw_tid < 0:
+                raise ValueError(f"Invalid token ID in {source}: {raw_tid!r}")
+            if raw_tid in by_id:
+                raise ValueError(f"Duplicate token ID {raw_tid} in {source}")
+            by_id[raw_tid] = (raw_tid, tok_str, base_mode)
+        special_added: Set[int] = set()
+        seen_added: Dict[int, Tuple[str, bool]] = {}
+        for t in data.get("added_tokens", []):
+            if not isinstance(t, dict) or "id" not in t:
+                continue
+            raw_tid = t["id"]
+            if isinstance(raw_tid, bool) or not isinstance(raw_tid, int) or raw_tid < 0:
+                raise ValueError(f"Invalid added_token ID in {source}: {raw_tid!r}")
+            content = str(t.get("content", ""))
+            is_spec = bool(t.get("special", False))
+            if raw_tid in seen_added and seen_added[raw_tid] != (content, is_spec):
+                raise ValueError(
+                    f"Conflicting duplicate added_token ID {raw_tid} in {source}: "
+                    f"{seen_added[raw_tid]!r} vs {(content, is_spec)!r}"
+                )
+            seen_added[raw_tid] = (content, is_spec)
+            if is_spec:
+                special_added.add(raw_tid)
+            if raw_tid in by_id:
+                existing_str, existing_mode = by_id[raw_tid][1], by_id[raw_tid][2]
+                decoded_existing, _ = decode_token_text(existing_str, existing_mode, u2b)
+                if decoded_existing is not None:
+                    if decoded_existing != content:
+                        raise ValueError(
+                            f"added_token ID {raw_tid} ({content!r}) conflicts with decoded model.vocab entry ({decoded_existing!r}) in {source}"
+                        )
+                elif existing_str != content:
+                    raise ValueError(
+                        f"added_token ID {raw_tid} ({content!r}) conflicts with model.vocab entry ({existing_str!r}) in {source}"
+                    )
+            # Hugging Face added_tokens `content` is always literal UTF-8
+            by_id[raw_tid] = (raw_tid, content, False)
+        max_id = max(by_id)
+        # Trailing contiguous special-token boundary (while leading/middle specials are protected via `special_added`)
+        non_special_ids = [tid for tid in by_id if tid not in special_added]
+        max_non_special = max(non_special_ids) if non_special_ids else -1
+        trailing_special = [tid for tid in special_added if tid > max_non_special]
+        special_start = min(trailing_special) if trailing_special else (max_id + 1)
+        entries_out = [by_id[k] for k in sorted(by_id)]
+        return entries_out, special_start, special_added
 
     if isinstance(data, dict):
-        entries = [(int(tid), tok_str, True) for tok_str, tid in data.items()]
-        special_start = 248044 if len(entries) == 248320 else len(entries)
-        return entries, special_start
+        if not data:
+            raise ValueError(f"Empty vocabulary in {source}")
+        by_id_plain: Dict[int, Tuple[int, str, object]] = {}
+        for tok_str, raw_tid in data.items():
+            if isinstance(raw_tid, bool) or not isinstance(raw_tid, int) or raw_tid < 0:
+                raise ValueError(f"Invalid token ID in {source}: {raw_tid!r}")
+            if raw_tid in by_id_plain:
+                raise ValueError(f"Duplicate token ID {raw_tid} in {source}")
+            by_id_plain[raw_tid] = (raw_tid, tok_str, True)
+        entries_plain = [by_id_plain[k] for k in sorted(by_id_plain)]
+        special_start = 248044 if len(entries_plain) == 248320 else (max(by_id_plain) + 1)
+        return entries_plain, special_start, set()
 
     raise ValueError(f"Unsupported vocabulary file format: {source}")
 
 
-def decode_token_text(tok_str: str, is_gpt2: bool, u2b: Dict[str, int]) -> Tuple[str | None, int]:
+def load_vocab_entries(source: Path) -> Tuple[List[Tuple[int, str, object]], int]:
+    """Load vocabulary from a tokenizer directory, vocab.json, tokenizer.json, or GGUF file.
+    Returns (entries, special_start_hint). For explicit leading/middle special IDs, use `load_vocab_with_specials`.
+    """
+    entries, special_start, _special_ids = load_vocab_with_specials(source)
+    return entries, special_start
+
+
+def decode_token_text(tok_str: str, decode_mode: object, u2b: Dict[str, int]) -> Tuple[str | None, int]:
     """Decode a vocabulary token string into UTF-8 text.
     Returns (decoded_text_or_None_if_incomplete_utf8, byte_len).
     """
-    if is_gpt2:
+    if decode_mode is True or decode_mode == "gpt2":
         try:
             raw = bytes(u2b[c] for c in tok_str)
         except KeyError:
             # Special token literal like <|endoftext|> or [PAD...]
             return None, 0
+    elif decode_mode == "metaspace":
+        raw = tok_str.replace("\u2581", " ").encode("utf-8")
     else:
         raw = tok_str.encode("utf-8")
     try:
@@ -566,9 +696,10 @@ def is_ja_tech_protected(text: str) -> bool:
 
 
 def build_ban_plan(
-    entries: Iterable[Tuple[int, str, bool]],
+    entries: Iterable[Tuple[int, str, object]],
     *,
     special_start: int,
+    special_ids: Set[int] | None = None,
     categories: Set[str],
     zh_exact_phrases: Set[str],
     allow_tokens: Set[str] | None = None,
@@ -579,6 +710,7 @@ def build_ban_plan(
     """Classify vocabulary entries and build a strictly audited ban plan."""
     u2b = unicode_to_bytes_map()
     allow_tokens = allow_tokens or set()
+    explicit_special = special_ids or set()
 
     by_category: Dict[str, List[Tuple[int, str]]] = {
         "non_jis_han": [],
@@ -599,12 +731,12 @@ def build_ban_plan(
     banned_ids: Set[int] = set()
     soft_en_ids: Set[int] = set()
 
-    for tid, tok_str, is_gpt2 in entries:
+    for tid, tok_str, decode_mode in entries:
         total_vocab += 1
-        if tid >= special_start:
+        if tid >= special_start or tid in explicit_special:
             protected_special += 1
             continue
-        text, byte_len = decode_token_text(tok_str, is_gpt2, u2b)
+        text, byte_len = decode_token_text(tok_str, decode_mode, u2b)
         if text is None:
             protected_incomplete_utf8 += 1
             continue
@@ -621,7 +753,7 @@ def build_ban_plan(
                 matched_cats.add(c)
 
         if "zh_exact_phrases" in categories and (
-            text in zh_exact_phrases or text.lstrip(" \t") in zh_exact_phrases
+            text in zh_exact_phrases or text.strip(" \t") in zh_exact_phrases
         ):
             matched_cats.add("zh_exact_phrases")
 
@@ -670,12 +802,31 @@ def build_ban_plan(
     }
 
 
+def _atomic_write_text(dst: Path, content: str) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, dst)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def write_outputs(
     plan: Dict[str, object],
     out_dir: Path,
     bias_value: float = -100.0,
     soft_en_bias: float = -5.0,
 ) -> Dict[str, str]:
+    if not math.isfinite(bias_value) or bias_value > 0:
+        raise ValueError(f"bias_value must be finite and <= 0 (got {bias_value!r})")
+    if not math.isfinite(soft_en_bias) or soft_en_bias > 0:
+        raise ValueError(f"soft_en_bias must be finite and <= 0 (got {soft_en_bias!r})")
     out_dir.mkdir(parents=True, exist_ok=True)
     banned_ids: List[int] = plan["banned_ids"]  # type: ignore[assignment]
     soft_en_ids: List[int] = plan.get("soft_en_ids", [])  # type: ignore[assignment]
@@ -689,7 +840,7 @@ def write_outputs(
     all_items.sort(key=lambda x: x[0])
     for tid, val, is_hard in all_items:
         bias_dict[str(tid)] = val
-        bias_pairs.append([tid, False if is_hard and val == -100.0 else val])
+        bias_pairs.append([tid, False if is_hard else val])
     ban_txt = "\n".join(f"id:{i}" for i in banned_ids) + ("\n" if banned_ids else "")
 
     p_dict = out_dir / "logit_bias.json"
@@ -697,9 +848,9 @@ def write_outputs(
     p_txt = out_dir / "ban_ids.txt"
     p_report = out_dir / "audit_report.json"
 
-    p_dict.write_text(json.dumps(bias_dict, separators=(",", ":")), encoding="utf-8")
-    p_pairs.write_text(json.dumps(bias_pairs, separators=(",", ":")), encoding="utf-8")
-    p_txt.write_text(ban_txt, encoding="utf-8")
+    _atomic_write_text(p_dict, json.dumps(bias_dict, separators=(",", ":"), allow_nan=False))
+    _atomic_write_text(p_pairs, json.dumps(bias_pairs, separators=(",", ":"), allow_nan=False))
+    _atomic_write_text(p_txt, ban_txt)
 
     sha_dict = hashlib.sha256(p_dict.read_bytes()).hexdigest()
     report = {k: v for k, v in plan.items() if k not in ("banned_ids", "soft_en_ids")}
@@ -711,7 +862,7 @@ def write_outputs(
         "logit_bias_pairs.json": {"bytes": p_pairs.stat().st_size},
         "ban_ids.txt": {"bytes": p_txt.stat().st_size},
     }
-    p_report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(p_report, json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
     return {
         "logit_bias": str(p_dict),
         "logit_bias_pairs": str(p_pairs),
@@ -730,7 +881,7 @@ def main() -> None:
         default="ja-strict",
         help="ja-scripts-only: non-JIS Han + Cyrillic + Hangul; "
              "ja-zh-only: non-JIS Han + JIS-2 simplified + Chinese-only exact tokens (keeps Cyrillic and Hangul); "
-             "ja-strict: ja-zh-only + Cyrillic + Hangul (50,822 tokens on Qwen4); "
+             "ja-strict: ja-zh-only + Cyrillic + Hangul (50,798 tokens on Qwen4); "
              "ja-strict-plus-extra: + Arabic/Thai/Devanagari; "
              "ja-novel: ja-strict + -5.0 soft bias on multi-letter English prose tokens for Japanese creative writing; "
              "ja-tech: ja-strict + soft bias (-2.5 default) on non-code English prose tokens for coding/OpenCode",
@@ -752,10 +903,23 @@ def main() -> None:
     resolved_soft_bias = args.en_soft_bias
     if resolved_soft_bias is None:
         resolved_soft_bias = -2.5 if args.preset == "ja-tech" else -5.0
-    if args.bias > 0 or resolved_soft_bias > 0:
-        raise ValueError(f"Logit bias penalties must be <= 0 (got bias={args.bias}, en_soft_bias={resolved_soft_bias})")
+    if not math.isfinite(args.bias) or args.bias > 0 or not math.isfinite(resolved_soft_bias) or resolved_soft_bias > 0:
+        raise ValueError(f"Logit bias penalties must be finite and <= 0 (got bias={args.bias}, en_soft_bias={resolved_soft_bias})")
 
-    entries, hint = load_vocab_entries(args.source)
+    resolved_source = resolve_vocab_source_path(args.source)
+    input_paths = [resolved_source] + ([args.extra_zh_phrases] if args.extra_zh_phrases is not None else [])
+    output_paths = [
+        args.out_dir / "logit_bias.json",
+        args.out_dir / "logit_bias_pairs.json",
+        args.out_dir / "ban_ids.txt",
+        args.out_dir / "audit_report.json",
+    ]
+    for in_p in input_paths:
+        for out_p in output_paths:
+            if in_p.resolve() == out_p.resolve() or (in_p.exists() and out_p.exists() and os.path.samefile(in_p, out_p)):
+                raise ValueError(f"Output path collides with input path: {out_p} == {in_p}")
+
+    entries, hint, explicit_special = load_vocab_with_specials(resolved_source)
     special_start = args.special_start if args.special_start is not None else hint
 
     cats: Set[str] = {"non_jis_han"}
@@ -774,7 +938,7 @@ def main() -> None:
         cats.update({"arabic", "thai", "devanagari"})
     if args.extra_zh_phrases is not None:
         cats.add("zh_exact_phrases")
-        for line in args.extra_zh_phrases.read_text(encoding="utf-8").splitlines():
+        for line in args.extra_zh_phrases.read_text(encoding="utf-8-sig").splitlines():
             s = line.strip()
             if s and not s.startswith("#"):
                 zh_phrases.add(s)
@@ -782,6 +946,7 @@ def main() -> None:
     plan = build_ban_plan(
         entries,
         special_start=special_start,
+        special_ids=explicit_special,
         categories=cats,
         zh_exact_phrases=zh_phrases,
         include_jis2004=args.protect_jis2004,

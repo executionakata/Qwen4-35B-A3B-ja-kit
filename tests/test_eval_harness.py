@@ -54,6 +54,24 @@ class TestOpenCodeJaEval(unittest.TestCase):
         self.assertEqual(sc["zh_grammar_hits"], [])
         self.assertEqual(sc["unnatural_en_prose_hits"], [])  # words inside ```bash``` are ignored
         self.assertEqual(sc["tech_term_retention"], 1.0)
+        self.assertFalse(sc["empty_content"])
+
+    def test_valid_japanese_compounds_and_empty_content(self):
+        # Must NOT false-positive on valid modern/literary Japanese compounds
+        ja_ok = "友好的な関係と許可以外の通信、固有的な仕様、東京都是正、原因是非と原因是正を問う。神は在る。"
+        sc = ev.score_response(ja_ok)
+        self.assertEqual(sc["zh_grammar_hits"], [])
+        self.assertEqual(sc["non_jis_han_count"], 0)
+        self.assertEqual(sc["non_jis_han_rate"], 0.0)
+        self.assertFalse(sc["empty_content"])
+
+        # Sentence-ending period after English prose slip must still be detected
+        sc_dot = ev.score_response("しかし、however. と書いた。")
+        self.assertEqual(sc_dot["unnatural_en_prose_hits"], ["however"])
+
+        # Empty response (e.g. <think> loop hitting max_tokens) must be explicitly flagged
+        sc_empty = ev.score_response("   ")
+        self.assertTrue(sc_empty["empty_content"])
 
 
 if __name__ == "__main__":

@@ -205,6 +205,152 @@ class TestPatchLmHeadJa(unittest.TestCase):
             )
             self.assertEqual(ids_keep_ru, [4, 5, 6, 7])
 
+    def test_vocab_source_padded_output_weight_and_path_collision_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src.gguf"
+            vocab_json = Path(td) / "vocab.json"
+            head = Path(td) / "head.gguf"
+            _build_synthetic_gguf(src, tokens=self.gpt2_tokens, ne0=256, ttype=14, row_bytes=210)
+            # Simulate HF vocab.json having only the 9 base tokens while output.weight has ne1=10 (trailing special/PAD)
+            base_vocab = {self.gpt2_tokens[i]: i for i in range(9)}
+            vocab_json.write_text(json.dumps(base_vocab), encoding="utf-8")
+
+            ban_ids, meta = plh.resolve_ban_ids(src, len(self.tokens), preset="ja-strict", vocab_source=vocab_json)
+            self.assertEqual(ban_ids, [4, 5, 6, 7, 8])
+            self.assertEqual(meta["special_start"], 9)
+
+            # Input == output path collision must raise ValueError without modifying source
+            before = src.read_bytes()
+            with self.assertRaises(ValueError):
+                plh.extract_standalone_head_gguf(src, src, ban_ids)
+            self.assertEqual(src.read_bytes(), before)
+
+            # Out-of-bounds and bool IDs must be rejected by low-level patcher
+            with self.assertRaises(ValueError):
+                plh.patch_gguf_in_place(src, [len(self.tokens)])
+            with self.assertRaises(ValueError):
+                plh.patch_gguf_in_place(src, [True])  # type: ignore[list-item]
+
+            # Standalone head must strip split.* metadata if present
+            kvs = [
+                plh._kv_str("general.architecture", "qwen4exp"),
+                plh._kv_u32("split.no", 1),
+                plh._kv_u32("split.count", 2),
+            ]
+            split_src = Path(td) / "split_src.gguf"
+            hdr = b"GGUF" + struct.pack("<IQQ", 3, 1, len(kvs)) + b"".join(kvs)
+            hdr += _gguf_str("output.weight") + struct.pack("<IQQIQ", 2, 256, 2, 14, 0)
+            hdr += b"\x00" * ((-len(hdr)) % 32)
+            split_src.write_bytes(hdr + (b"\x01" * 210 * 2))
+            plh.extract_standalone_head_gguf(split_src, head, [0])
+            raw_head = head.read_bytes()
+            self.assertNotIn(b"split.no", raw_head)
+            self.assertNotIn(b"split.count", raw_head)
+
+    def test_r2_overlap_fail_closed_empty_vocab_and_dir_collision(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Preceding tensor of non-zero-safe type (I32, ttype=26) overlapping output.weight must be rejected
+            ov = Path(td) / "overlap.gguf"
+            kvs = [plh._kv_str("general.architecture", "qwen4exp")]
+            hdr = b"GGUF" + struct.pack("<IQQ", 3, 2, len(kvs)) + b"".join(kvs)
+            # I32 tensor of 64 elements = 256 bytes at offset 0 -> overlaps output.weight starting at offset 32!
+            hdr += _gguf_str("idx.weight") + struct.pack("<IQ", 1, 64) + struct.pack("<IQ", 26, 0)
+            hdr += _gguf_str("output.weight") + struct.pack("<IQQ", 2, 32, 2) + struct.pack("<IQ", 1, 32)
+            hdr += b"\x00" * ((-len(hdr)) % 32)
+            ov.write_bytes(hdr + b"\x01" * 512)
+            with self.assertRaises(ValueError):
+                plh.inspect_gguf_tensor(ov, tensor_name="output.weight")
+
+            # 2) Empty vocab.json {} and huge vocab-padding gap must be rejected
+            src = Path(td) / "src.gguf"
+            _build_synthetic_gguf(src, tokens=self.gpt2_tokens, ne0=256, ttype=14, row_bytes=210)
+            empty_v = Path(td) / "empty.json"
+            empty_v.write_text("{}", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                plh.resolve_ban_ids(src, len(self.tokens), vocab_source=empty_v)
+
+            tiny_v = Path(td) / "tiny.json"
+            tiny_v.write_text(json.dumps({"a": 0, "b": 1}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                plh.resolve_ban_ids(src, 248320, vocab_source=tiny_v)
+
+            # 3) --vocab-source <dir> resolving to dir/vocab.json colliding with --out must raise ValueError
+            vdir = Path(td) / "tokdir"
+            vdir.mkdir()
+            vfile = vdir / "vocab.json"
+            vfile.write_text(json.dumps({self.gpt2_tokens[i]: i for i in range(9)}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                plh.main(["--gguf", str(src), "--vocab-source", str(vdir), "--extract-head-gguf", str(vfile)])
+
+            # 4) Leading/middle special tokens containing foreign scripts must stay bit-identical
+            tok_spec = Path(td) / "tok_spec.json"
+            b2u = {b: u for u, b in plh.gbl.unicode_to_bytes_map().items()}
+            enc = lambda s: "".join(b2u[b] for b in s.encode("utf-8"))
+            tok_spec.write_text(
+                json.dumps({
+                    "decoder": {"type": "ByteLevel"},
+                    "model": {"vocab": {enc("a"): 1, enc("视频"): 3}},
+                    "added_tokens": [
+                        {"id": 0, "content": "<끝>", "special": True},
+                        {"id": 2, "content": "<视频>", "special": True},
+                        {"id": 4, "content": "<eos>", "special": True},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            no_tok_gguf = Path(td) / "notok.gguf"
+            kvs2 = [plh._kv_str("general.architecture", "qwen4exp")]
+            hdr2 = b"GGUF" + struct.pack("<IQQ", 3, 1, len(kvs2)) + b"".join(kvs2)
+            hdr2 += _gguf_str("output.weight") + struct.pack("<IQQIQ", 2, 256, 5, 14, 0)
+            hdr2 += b"\x00" * ((-len(hdr2)) % 32)
+            orig_rows2 = [bytes([i + 1]) * 210 for i in range(5)]
+            no_tok_gguf.write_bytes(hdr2 + b"".join(orig_rows2))
+            ban_spec, _ = plh.resolve_ban_ids(no_tok_gguf, 5, preset="ja-strict", vocab_source=tok_spec)
+            self.assertEqual(ban_spec, [3])  # IDs 0, 2, 4 special tokens NEVER zeroed!
+            out_spec = Path(td) / "out_spec.gguf"
+            plh.extract_standalone_head_gguf(no_tok_gguf, out_spec, ban_spec)
+            sp_info = plh.inspect_gguf_tensor(out_spec)
+            sp_data = out_spec.read_bytes()[int(sp_info["abs_offset"]) :]
+            for keep_id in (0, 1, 2, 4):
+                self.assertEqual(sp_data[keep_id * 210 : (keep_id + 1) * 210], orig_rows2[keep_id])
+            self.assertEqual(sp_data[3 * 210 : 4 * 210], b"\x00" * 210)
+
+            # 5) --ban-file [0, 2, 3] with --vocab-source tok_spec.json + --special-start 4 MUST protect special IDs 0 & 2
+            ban_spec_file = Path(td) / "ban_023.json"
+            ban_spec_file.write_text(json.dumps([0, 2, 3]), encoding="utf-8")
+            out_ban_spec = Path(td) / "out_ban_spec.gguf"
+            rc = plh.main([
+                "--gguf", str(no_tok_gguf),
+                "--vocab-source", str(tok_spec),
+                "--ban-file", str(ban_spec_file),
+                "--special-start", "4",
+                "--extract-head-gguf", str(out_ban_spec),
+            ])
+            self.assertEqual(rc, 0)
+            bs_info = plh.inspect_gguf_tensor(out_ban_spec)
+            bs_data = out_ban_spec.read_bytes()[int(bs_info["abs_offset"]) :]
+            for keep_id in (0, 1, 2, 4):
+                self.assertEqual(bs_data[keep_id * 210 : (keep_id + 1) * 210], orig_rows2[keep_id])
+            self.assertEqual(bs_data[3 * 210 : 4 * 210], b"\x00" * 210)
+
+            # 6) ban_file with out-of-bounds IDs or 0 effective bans after special filtering must raise ValueError
+            oob_ban = Path(td) / "oob_ban.json"
+            oob_ban.write_text(json.dumps({"999": -100.0}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                plh.resolve_ban_ids(src, len(self.tokens), ban_file=oob_ban)
+            only_spec_ban = Path(td) / "only_spec.json"
+            only_spec_ban.write_text(json.dumps([0, 2]), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                plh.resolve_ban_ids(no_tok_gguf, 5, ban_file=only_spec_ban, vocab_source=tok_spec, special_start=4)
+
+            # 7) Single-token mismatch between external vocab_source and embedded GGUF must raise ValueError
+            bad_ext = Path(td) / "bad_ext.json"
+            swapped = {self.gpt2_tokens[i]: i for i in range(9)}
+            swapped[self.gpt2_tokens[2]], swapped[self.gpt2_tokens[4]] = 4, 2  # swap "日本" and "视频"
+            bad_ext.write_text(json.dumps(swapped), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                plh.resolve_ban_ids(src, len(self.tokens), vocab_source=bad_ext)
+
 
 if __name__ == "__main__":
     unittest.main()

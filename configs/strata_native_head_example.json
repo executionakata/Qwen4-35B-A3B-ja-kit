@@ -1,8 +1,8 @@
 {
-  "_comment": "Zero-patch Strata run-config snippet for Qwen4-35B-A3B (UD-Q4_K_S / UD-Q4_K_XL) using the v0.3.0 standalone zeroed output head (--native-head-gguf). NO Strata source patches and NO runtime logit_bias_file required! Works identically across Unsloth UD-IQ4_XS / UD-Q4_K_S / UD-Q4_K_XL (recommend UD-Q4_K_S or higher). Leave temperature/top_p/top_k/min_p unset so Strata automatically applies official Qwen4-35B-A3B model-card sampling (Thinking: temp=1.0, top_p=0.95, top_k=20, min_p=0.0).",
+  "_comment": "Zero-patch Strata (v0.2.26+) run-config snippet for Qwen4-35B-A3B (UD-Q4_K_S / UD-Q4_K_XL) using the v0.4.0 conditional Japanese output head (--native-head-gguf). NO Strata source patches and NO runtime logit_bias_file required! Works identically across Unsloth UD-IQ4_XS / UD-Q4_K_S / UD-Q4_K_XL (recommend UD-Q4_K_S or higher for full CVEC+Loop2 stack). Leave temperature/top_p/top_k/min_p unset so Strata applies official Qwen4-35B-A3B model-card sampling (Thinking: temp=1.0, top_p=0.95, top_k=20, min_p=0.0).",
   "args_snippet": [
     "--native-head-gguf",
-    "/path/to/output-head-ja-strict-q6_k.gguf",
+    "/path/to/output-head-ja-cond-a20-q6_k.gguf",
     "--ple-gguf",
     "/path/to/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
     "--control-vector-scaled",
@@ -27,8 +27,10 @@
     "loop_passes": 1
   },
   "_notes": {
-    "zero_runtime_overhead": "Passing --native-head-gguf AFTER --native overrides output.weight with the 417 MB 50,822-row-zeroed Q6_K head in 0.2 s, with exact 0.0000% banned probability under top_k <= 64 (official top_k=20) and bit-identical unbanned logits.",
-    "long_form_japanese_novel": "For long-form Japanese fiction where English prose words should also be softly suppressed, keep --native-head-gguf and optionally add a small runtime logit_bias_file for ja-novel (-5.0 English prose soft bias) or use strata_sampling_example.json.",
-    "minimum_quantization": "Use UD-Q4_K_S or higher (UD-Q4_K_S / UD-Q4_K_XL / Q8_0) to avoid <think> repetition loops."
+    "zero_runtime_overhead": "Passing --native-head-gguf AFTER --native overrides output.weight with the 417 MB v0.4.0 conditional Q6_K head (zeroed foreign/ZH rows + conditionally damped English prose + bit-identical JA/code/special rows) with zero runtime overhead.",
+    "coding_vs_creative_cvec": "For coding / agent sessions prioritizing lowest KL divergence on English/code, you can OMIT the 4 --control-vector / --cvec-* options (9 array entries) and run output-head-ja-cond-a20-q6_k.gguf solo. Keep CVEC (--cvec-mode project, Strata-only) for maximum Japanese fluency / lowest ja_novel PPL.",
+    "loop_passes_semantics": "In Strata v0.2.26+, `--loop-passes 2` in args_snippet sets the load-time maximum loop capacity, while `sampling.loop_passes: 1` sets the per-request default (clients can pass `loop_passes: 2` per request for deep audits).",
+    "pure_zeroing_alternative": "For bit-identical unbanned logits (max |Δz| = 0.0) without English-prose damping, point --native-head-gguf to output-head-ja-strict-q6_k.gguf instead.",
+    "minimum_quantization": "Use UD-Q4_K_S or higher (UD-Q4_K_S / UD-Q4_K_XL / Q8_0) when combining CVEC + Loop2 to avoid <think> repetition loops."
   }
 }
