@@ -1,0 +1,118 @@
+{
+  "license": "Apache-2.0",
+  "description": "Self-authored Apache-2.0 calibration dataset for training-free conditional lm_head probe a_ja on Qwen4-35B-A3B. Separates Japanese prose / Japanese final answers (+1.0) from English <think> spans, code fences, standalone source code, English prose, and explicit ZH/KO anchors (0.0).",
+  "dialogues_think_then_ja": [
+    {
+      "id": "dlg_asyncio_lock",
+      "user": "Pythonのasyncioで複数タスクが共有辞書を更新する際の注意点と安全な設計を教えてください。",
+      "think": "Let's analyze the user's question about Python asyncio and shared dictionary mutation across multiple coroutines. In single-threaded asyncio, operations without an await between read and write are effectively atomic because cooperative multitasking only yields at await points. However, read-modify-write patterns that span an await point cause lost updates, and mutating a dictionary while iterating across an await raises RuntimeError. I should explain these two concrete failure modes clearly, then recommend asyncio.Lock for critical sections spanning await and asyncio.Queue for single-writer ownership. Let's include a short clean Python example and write the final response in natural Japanese without English filler words.",
+      "answer": "Pythonの `asyncio` はシングルスレッドで協調的にタスクを切り替えるため、切り替えが起きるのは `await` を挟む箇所だけです。したがって単純な代入自体は競合しませんが、読み込みと書き込みの間に `await` が入ると更新の消失が発生します。また、辞書の反復処理中に別タスクがキーを追加・削除すると実行時エラーになります。\n\n安全な設計としては、クリティカルセクションを `asyncio.Lock` で保護するか、書き込み担当タスクを1つに絞って `asyncio.Queue` 経由で更新要求を受け渡す方式が堅実です。\n\n```python\nimport asyncio\n\nasync def increment(shared: dict[str, int], lock: asyncio.Lock, key: str) -> None:\n    async with lock:\n        current = shared.get(key, 0)\n        await asyncio.sleep(0)\n        shared[key] = current + 1\n```\n\nロックの保持時間を最小限に抑え、外部通信をロックの外へ出すことで、スループットの低下も防げます。"
+    },
+    {
+      "id": "dlg_sql_index",
+      "user": "PostgreSQLで複合インデックスの列順序を決める際の基本方針を日本語でまとめてください。",
+      "think": "The user wants practical guidelines for ordering columns in a composite B-tree index in PostgreSQL. Key principles: equality predicates come before range predicates, high selectivity columns generally help narrow the scan earlier when both are equality filters, ORDER BY alignment can eliminate explicit sort nodes, and leftmost prefix matching determines which queries can reuse the same index. Let's present this concisely in clear Japanese with a short SQL snippet.",
+      "answer": "PostgreSQLのB-tree複合インデックスでは、左端プレフィックス規則に従って検索条件が適用されるため、列の並び順が実行計画を大きく左右します。\n\n基本方針は次の三点です。第一に、等価比較（`=`）で使われる列を先頭に置き、範囲比較（`>` や `BETWEEN`）で使われる列を後ろへ配置します。範囲条件の後ろにある列はインデックス探索の範囲絞り込みに効きにくくなるためです。第二に、等価比較の列が複数ある場合は、よく単独条件としても使われる列や選択性の高い列を左側に寄せます。第三に、並べ替えを伴う検索では `ORDER BY` の並びと一致させることで、ソート工程そのものを省略できます。\n\n```sql\nCREATE INDEX idx_orders_tenant_status_created\n    ON orders (tenant_id, status, created_at DESC);\n```\n\n本番適用前には必ず `EXPLAIN (ANALYZE, BUFFERS)` で実際の読み取りページ数を確認するのが確実です。"
+    },
+    {
+      "id": "dlg_git_rebase",
+      "user": "チーム開発でgit mergeとgit rebaseをどう使い分けるべきですか？",
+      "think": "Compare git merge and git rebase in team workflows. Rebase creates a linear history and keeps feature branches tidy before opening a pull request, but rewriting commits that have already been pushed to a shared branch causes history divergence and forces teammates to recover. Merge preserves exact branching topology and is safe on shared branches. I will summarize practical rules in natural Japanese.",
+      "answer": "チーム開発では、「共有済みの履歴は書き換えない」という原則を軸に使い分けるのが安全です。\n\n自分の作業用ブランチを最新の本線へ追従させる段階では、`git rebase` を使うと不要なマージコミットが減り、レビュー時の差分が見通しのよい一本線になります。一方で、すでに他のメンバーが参照している共有ブランチや、プルリクエストの統合時点では、`git merge`（またはスカッシュマージ）を選ぶことで履歴の衝突を防げます。\n\n```bash\ngit fetch origin\ngit rebase origin/main\ngit push --force-with-lease\n```\n\n強制プッシュが必要な場合でも、他人の更新を誤って上書きしないよう `--force-with-lease` を徹底することが大切です。"
+    },
+    {
+      "id": "dlg_novel_station",
+      "user": "雨上がりの古い駅舎で、終電を逃した二人が短い会話を交わす場面を自然な日本語の小説文体で書いてください。",
+      "think": "The user asks for a short literary scene in natural Japanese: two people who missed the last train at an old rural or suburban train station just after rain stops. Avoid any English words or unnatural translated phrasing. Focus on sensory details: wet concrete, dripping eaves, faint smell of rust and damp wood, quiet pacing, subtle warmth in their brief exchange.",
+      "answer": "ひさしの先から落ちる雨粒が、濡れた石畳の上で一定の間隔を刻んでいた。改札の明かりはすでに落ち、木製のベンチだけが常夜灯の淡い光に浮かび上がっている。\n\n「結局、間に合わなかったな」\n\n彼が濡れた傘の先で地面を軽く突くと、小さな水たまりがわずかに揺れた。隣に腰を下ろした彼女は、冷えた指先をコートのポケットへ滑り込ませたまま、人気のないホームの奥を見つめている。\n\n「でも、雨は上がったよ。少し歩けば大通りでタクシーも拾えるはず」\n\n「慌てて走った意味、ほとんどなかったな」\n\n「そうでもないよ。おかげで、こんなに静かな駅を初めて見たから」\n\n湿った夜気の中に、錆びた鉄と雨上がりの土の匂いが混じり合う。二人は急ぐ様子もなく、もうしばらくだけベンチに座ったまま、遠くの踏切が静まり返るのを聞いていた。"
+    },
+    {
+      "id": "dlg_novel_bakery",
+      "user": "早朝のパン屋が開店準備をする様子を、情景が浮かぶように描写してください。",
+      "think": "Write a vivid early-morning bakery opening scene in natural Japanese. Emphasize warmth of the oven, flour dust catching morning sunlight, crisp crust sounds, quiet street outside before commuters appear. Keep the Japanese cadence smooth and completely free of foreign-script or English prose leakage.",
+      "answer": "まだ街灯の残る午前五時過ぎ、路地裏の小さなパン屋にだけ柔らかな明かりが灯る。鉄のオーブンを開けると、焼きたての小麦と焦がしバターの香りが一気に店内へ満ち、曇りかけていた窓ガラスの内側にうっすらと白い息がかかった。\n\n店主は分厚いミトンで天板を引き出し、焼き色のついたバゲットを木製の棚へ手際よく並べていく。冷め始めた皮がかすかに弾ける音は、毎朝この時間だけに聞ける小さな合図のようだった。\n\nやがて東の空が薄青くほどけ、通りを走る新聞配達の自転車の音が遠ざかるころ、黒板に今日のおすすめを書き終えた店員が引き戸の鍵を回す。朝の冷たい空気と一緒に、最初の一日が静かに店の中へ流れ込んできた。"
+    },
+    {
+      "id": "dlg_docker_layer",
+      "user": "Dockerfileのビルドキャッシュを効かせるための基本テクニックを教えてください。",
+      "think": "Explain Docker layer caching best practices: order instructions from least frequently changed to most frequently changed, copy dependency manifests before application source code, combine apt-get update and install in a single RUN layer and clean caches, and use multi-stage builds to keep final images small. Provide a concise Dockerfile snippet and clear Japanese prose.",
+      "answer": "Dockerのビルド時間を短縮する鍵は、変更頻度の低い命令を上位に置き、頻繁に書き換わるソースコードのコピーを後ろへ回すことです。\n\nたとえばPythonアプリであれば、まず依存関係ファイルだけをコピーしてパッケージを導入し、その後にアプリケーション本体をコピーします。こうすることで、ソースコードを修正しても依存関係のインストール層がキャッシュから再利用されます。\n\n```dockerfile\nFROM python:3.12-slim\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY src/ ./src/\nCMD [\"python\", \"-m\", \"src.main\"]\n```\n\nまた、不要な一時ファイルをビルドコンテキストへ送らないよう `.dockerignore` を整備しておくことも、キャッシュ無効化を防ぐうえで効果的です。"
+    },
+    {
+      "id": "dlg_rust_borrow",
+      "user": "Rustの所有権と借用チェックが実行時性能と安全性にどう効くのか説明してください。",
+      "think": "Explain Rust's ownership and borrow checker clearly in Japanese: compile-time memory safety without garbage collection pauses, prevention of data races by enforcing either multiple immutable references or a single mutable reference, zero-cost abstractions, and deterministic RAII resource cleanup via Drop.",
+      "answer": "Rustの所有権と借用チェッカーは、メモリの解放漏れやダングリング参照、さらには並行処理におけるデータ競合をコンパイル時点で検出する仕組みです。\n\n最大の利点は、ガベージコレクションに頼らず安全性を確保できる点にあります。値ごとに所有者がただ一人に定まり、スコープを抜けた瞬間に決定論的に解放されるため、実行時の停止時間が発生しません。また、同一データに対する参照は「複数の不変参照」か「単一の可変参照」のいずれか一方に制限されるため、共有状態の意図しない書き換えを構造的に防げます。\n\n```rust\nfn sum_slice(values: &[i64]) -> i64 {\n    values.iter().sum()\n}\n```\n\nこのように所有権を移さず読み取り専用で借りる設計を徹底することで、不要なコピーを避けつつ高い信頼性を保てます。"
+    },
+    {
+      "id": "dlg_incident_postmortem",
+      "user": "障害対応後のポストモーテム（振り返り文書）に含めるべき重要項目を教えてください。",
+      "think": "Outline the essential sections of a blameless incident postmortem in Japanese: executive summary and customer impact, accurate timeline with timestamps, root cause and contributing factors (5 Whys), what went well and what slowed detection or recovery, and concrete owner-assigned action items with due dates.",
+      "answer": "障害対応の振り返り文書は、個人の責任を追及するためではなく、再発防止と復旧時間の短縮につなげるための記録です。\n\n実務では次の五項目を簡潔に整理すると後から活用しやすくなります。第一に、発生日時・復旧時刻・影響範囲をまとめた概要。第二に、アラート検知から切り分け、暫定対処、完全復旧までの正確な時系列。第三に、直接原因だけでなく監視の盲点や設定不備といった背景要因の分析。第四に、うまく機能した対応と想定外に時間がかかった箇所の棚卸し。最後に、担当者と期限を明確に割り当てた改善タスク一覧です。\n\n改善策は「気をつける」といった精神論に留めず、自動テストの追加や閾値の見直し、手順書の更新など、仕組みとして定着する形へ落とし込むことが重要です。"
+    },
+    {
+      "id": "dlg_ml_leakage",
+      "user": "時系列データの機械学習でデータリークを防ぐための検証設計を教えてください。",
+      "think": "Explain how to prevent temporal data leakage in time-series machine learning: never use random k-fold splits, use expanding-window or rolling-window walk-forward validation, fit scalers/encoders/imputers strictly inside each training fold, enforce embargo/purge windows when labels span future horizons, and verify feature timestamps precede prediction cutoff.",
+      "answer": "時系列予測では、未来の情報が学習データや前処理へわずかに混入しただけでも検証スコアが過大評価され、実運用で大きく精度が崩れます。\n\nこれを防ぐには、ランダム分割ではなく時間軸に沿ったウォークフォワード検証を採用し、常に過去データで学習して未来期間で評価する構造を徹底します。欠損値補完や標準化、ターゲットエンコーディングなどの前処理も、データ全体ではなく各学習期間の内側だけで適合させる必要があります。さらに、目的変数が数日先の確定値に依存する場合は、学習期間の末尾と検証期間の冒頭の間にパージ期間を設け、ラベルの重なりを遮断します。\n\n特徴量テーブルの各列に「利用可能時刻」を明示し、推論基準時刻より後の情報を自動検査で弾く仕組みを入れておくと、長期運用でもリークを未然に防げます。"
+    },
+    {
+      "id": "dlg_novel_autumn",
+      "user": "秋の夕暮れに図書館の窓から外を眺める主人公のモノローグを書いてください。",
+      "think": "Write an atmospheric autumn twilight monologue from a library window in natural Japanese. Emphasize quiet page-turning sounds, amber light slanting across bookshelves, cool breeze outside, reflective tone without clichés or English words.",
+      "answer": "閉館を知らせる小さな鐘が鳴るまで、まだ三十分ほど残っていた。開いたままの文庫本から視線を上げると、西向きの大きな窓いっぱいに、熟れた柿のような夕焼けが広がっている。\n\n中庭の銀杏は先週の風で半分ほど葉を落とし、舗道の上に淡い黄色の帯を作っていた。館内には誰かがページをめくる乾いた音と、古い空調の低い唸りしか聞こえない。季節が切り替わる境目の夕方というのは、どうしていつも、まだ終わっていない約束を思い出させるのだろう。\n\n私はしおりを挟んで本を閉じ、机の上のノートを鞄へしまった。外へ出れば、きっともうコートの襟を立てたくなるくらい冷えているはずだ。それでも今のうちに帰ろうと思えたのは、窓の向こうに点り始めた街の明かりが、少しだけ温かく見えたからだった。"
+    },
+    {
+      "id": "dlg_http_retry",
+      "user": "外部API呼び出しのリトライ設計で気をつけるべきポイントを解説してください。",
+      "think": "Explain safe HTTP API retry design: distinguish idempotent vs non-idempotent requests (use Idempotency-Key for POST), retry only transient failures (network timeouts, 429, 502/503/504) and never 400/401/403/404, use exponential backoff with full jitter to avoid thundering herds, respect Retry-After headers, and cap total retry budget with circuit breaking.",
+      "answer": "外部APIへのリトライは、単純に回数を増やすだけでは障害時の負荷を増幅させてしまいます。安全に組み込むには、対象エラーの選別と待機戦略の設計が不可欠です。\n\nまず、再試行すべきなのは通信タイムアウトや `429`・`502`・`503`・`504` のような一時的障害に限ります。入力不備や認証失敗などの恒久エラーをやり直しても回復しないため、即座に失敗として返します。次に、待機時間は指数バックオフにランダムな揺らぎ（ジッター）を加え、複数クライアントの再送が一斉に集中する現象を避けます。サーバーが `Retry-After` ヘッダを返している場合は、その指定を優先します。\n\nまた、決済や作成系のリクエストでは重複実行を防ぐため、冪等性キーを付与したうえで上限回数と全体タイムアウトを必ず設定してください。"
+    },
+    {
+      "id": "dlg_ts_narrowing",
+      "user": "TypeScriptの判別共用体（Discriminated Union）を使うメリットと書き方を教えてください。",
+      "think": "Explain TypeScript discriminated unions and exhaustiveness checking with never. Show a clean concise TypeScript code example and write the explanation in natural Japanese.",
+      "answer": "TypeScriptの判別共用体は、共通のリテラル型プロパティ（タグ）によって複数のデータ構造を厳密に区別する設計手法です。状態ごとに必須となるフィールドを型レベルで表現できるため、不正な組み合わせのオブジェクトがそもそも作れなくなります。\n\nさらに `switch` 文の末尾で `never` 型を使った網羅性チェックを入れておけば、将来新しい状態を追加した際に分岐の書き漏れをコンパイルエラーとして即座に検知できます。\n\n```typescript\ntype FetchState<T> =\n  | { status: \"loading\" }\n  | { status: \"ok\"; data: T }\n  | { status: \"error\"; message: string };\n\nfunction describe(state: FetchState<number>): string {\n  switch (state.status) {\n    case \"loading\": return \"読み込み中\";\n    case \"ok\": return `結果: ${state.data}`;\n    case \"error\": return `失敗: ${state.message}`;\n  }\n}\n```\n\nフラグ変数をいくつも並べる代わりに状態の遷移を型で閉じ込めることで、保守性が大きく向上します。"
+    },
+    {
+      "id": "dlg_cache_invalidation",
+      "user": "キャッシュの有効期限設計とスタンピード対策について分かりやすく教えてください。",
+      "think": "Explain cache TTL design and cache stampede (thundering herd) mitigation in Japanese: TTL jitter, single-flight / mutex per key, stale-while-revalidate, and background refresh for hot keys.",
+      "answer": "キャッシュ運用で最も起きやすい障害のひとつが、人気キーの有効期限が切れた瞬間に大量のリクエストが一斉にデータベースへ押し寄せるキャッシュスタンピードです。\n\n基本的な対策は三段階あります。まず、有効期限に数パーセントのランダムな幅を持たせ、複数キーが同時刻に失効するのを防ぎます。次に、同一キーに対する再計算をプロセス内で一つに束ねるシングルフライト制御を導入し、後続のリクエストは最初の取得結果を共有するようにします。さらに高負荷な画面では、期限切れ直後でも古い値を即座に返しつつ裏側で非同期更新を行う方式を採ると、応答遅延の跳ね上がりを抑えられます。\n\nキャッシュは性能改善の道具であると同時に障害点にもなり得るため、キャッシュ層が丸ごと停止した際の縮退動作まで含めて設計しておくのが安心です。"
+    },
+    {
+      "id": "dlg_business_mail",
+      "user": "取引先に対して、仕様変更に伴うスケジュール見直しを丁寧に相談する日本語メールの文例を作ってください。",
+      "think": "Draft a polite, clear, professional Japanese business email proposing a schedule adjustment due to a specification change. Include greeting, clear summary of impact, proposed revised dates, and offer for a brief meeting. Pure natural Japanese business register.",
+      "answer": "件名：仕様変更に伴う開発スケジュール見直しのご相談\n\n株式会社〇〇\n△△様\n\nいつも大変お世話になっております。□□の◇◇でございます。\n\n先日ご依頼いただきました管理画面の権限設定に関する仕様変更につきまして、影響範囲と工数の精査が完了いたしましたのでご報告申し上げます。\n\n今回の変更に伴い、既存の認証基盤および単体テストの改修が必要となる見込みです。品質を十分に担保したうえでお納めするため、恐れ入りますが結合テスト開始日を当初予定から五営業日後ろ倒しとさせていただきたく存じます。\n\n代替案として、先行して変更影響のない画面群から段階的にご確認いただく進め方も可能でございます。詳細につきまして、今週中に三十分ほどお打ち合わせのお時間を頂戴できますでしょうか。\n\nご多忙の折大変恐縮ではございますが、ご検討のほど何卒よろしくお願い申し上げます。"
+    },
+    {
+      "id": "dlg_novel_sea",
+      "user": "冬の海辺を一人で歩く場面を、静かな余韻が残るように日本語で書いてください。",
+      "think": "Write a quiet winter seaside walk scene in natural Japanese. Emphasize pale winter sky, crisp wind, crunch of sand and shells, receding tide, understated emotional resonance.",
+      "answer": "冬の海は夏よりも色が澄んでいて、波打ち際に近づくほど水底の小石がはっきりと見えた。防波堤を越えて吹き抜ける風は耳たぶを刺すように冷たく、吐き出した息はすぐに白い煙になって背後へちぎれていく。\n\n靴底が乾いた砂と細かい貝殻を踏みしめるたび、乾いた音が規則正しく返ってくる。沖のほうをゆっくりと横切る貨物船の煙突から、細い煙が真横に流れていた。人影のない砂浜を十分ほど歩いたところで立ち止まり、ポケットから取り出した缶コーヒーの温もりを両手で包み込む。\n\n寄せた波が足元の手前で静かに引き、濡れた砂の鏡に淡い灰色の空が一瞬だけ映って消えた。特別な答えが見つかったわけではないけれど、胸の奥にあったざわつきだけは、潮騒の音に紛れていくらか静かになっていた。"
+    },
+    {
+      "id": "dlg_linux_oom",
+      "user": "LinuxサーバーでOOM Killerが発動したときの調査手順と再発防止策を教えてください。",
+      "think": "Explain how to investigate Linux OOM Killer events and prevent recurrence: check dmesg / journalctl for Out of memory and oom_score_adj, distinguish RSS leak vs page cache vs cgroup memory limit, inspect container limits and swap configuration, and add memory profiling plus alerting.",
+      "answer": "Linuxサーバーでプロセスが突然終了した場合、まず `dmesg -T` や `journalctl -k` で `Out of memory` の記録を確認します。ログには強制終了されたプロセス名、当時の常駐メモリ量、そしてホスト全体の上限なのかコンテナの `cgroup` 制限なのかが明記されています。\n\n原因の切り分けでは、メモリ使用量が時間経過とともに単調増加するリーク型なのか、バッチ処理や大量リクエスト時に一時的に跳ね上がるスパイク型なのかを見極めます。コンテナ環境であれば上限設定と実負荷の乖離が原因であるケースも少なくありません。\n\n```bash\njournalctl -k --since \"24 hours ago\" | grep -i -E \"killed process|out of memory\"\n```\n\n再発防止としては、アプリ側のメモリ上限や同時実行数を明示的に制限し、メモリ使用率とスワップ消費の推移に早めの警告閾値を設けておくことが有効です。"
+    }
+  ],
+  "standalone_zero_anchors": {
+    "english_code": [
+      "from __future__ import annotations\nimport hashlib\nimport json\nfrom dataclasses import dataclass\nfrom pathlib import Path\nfrom typing import Iterable, Sequence\n\n@dataclass(frozen=True)\nclass ChunkDigest:\n    offset: int\n    size: int\n    sha256: str\n\ndef compute_chunk_digests(path: Path, chunk_size: int = 1024 * 1024) -> list[ChunkDigest]:\n    digests: list[ChunkDigest] = []\n    with path.open('rb') as handle:\n        offset = 0\n        while True:\n            block = handle.read(chunk_size)\n            if not block:\n                break\n            digests.append(ChunkDigest(offset=offset, size=len(block), sha256=hashlib.sha256(block).hexdigest()))\n            offset += len(block)\n    return digests\n",
+      "export interface RetryPolicy {\n  readonly maxAttempts: number;\n  readonly baseDelayMs: number;\n  readonly maxDelayMs: number;\n}\n\nexport async function withExponentialBackoff<T>(\n  operation: () => Promise<T>,\n  policy: RetryPolicy,\n  shouldRetry: (err: unknown) => boolean,\n): Promise<T> {\n  let attempt = 0;\n  while (true) {\n    try {\n      return await operation();\n    } catch (err) {\n      attempt += 1;\n      if (attempt >= policy.maxAttempts || !shouldRetry(err)) {\n        throw err;\n      }\n      const cap = Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** (attempt - 1));\n      const jitterMs = Math.floor(Math.random() * cap);\n      await new Promise((resolve) => setTimeout(resolve, jitterMs));\n    }\n  }\n}\n",
+      "#include <cstdint>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n\nstruct TopKEntry {\n    int32_t token_id;\n    float logit;\n};\n\nstd::vector<TopKEntry> select_top_k(const float* logits, size_t vocab_size, size_t k) {\n    std::vector<TopKEntry> items;\n    items.reserve(vocab_size);\n    for (size_t i = 0; i < vocab_size; ++i) {\n        items.push_back({static_cast<int32_t>(i), logits[i]});\n    }\n    const size_t n = std::min(k, items.size());\n    std::nth_element(items.begin(), items.begin() + n, items.end(),\n        [](const TopKEntry& a, const TopKEntry& b) { return a.logit > b.logit; });\n    items.resize(n);\n    std::sort(items.begin(), items.end(),\n        [](const TopKEntry& a, const TopKEntry& b) { return a.logit > b.logit; });\n    return items;\n}\n"
+    ],
+    "english_prose_and_agent": [
+      "When evaluating quantization quality on large Mixture-of-Experts models, teacher-forced KL divergence over the top-64 logits provides a much finer signal than aggregate perplexity alone. In particular, small routing perturbations can leave overall perplexity nearly unchanged while altering top-1 token agreement on code completion and structured tool calls. Keeping the evaluation harness deterministic with fixed KV precision and disabled adaptive cache swaps ensures that every measured delta reflects the actual weight modification rather than runtime noise.",
+      "<|im_start|>system\nYou are an autonomous software engineering assistant. Inspect files, run unit tests, and explain root causes clearly.<|im_end|>\n<|im_start|>user\nThe streaming parser fails when a GGUF header contains an array of uint64 metadata values. Please diagnose and propose a minimal fix.<|im_end|>\n<|im_start|>assistant\n<think>\nLet's trace the GGUF metadata reader. Scalar types 0 through 7 and 10 through 12 have fixed byte widths, while type 8 is a length-prefixed UTF-8 string and type 9 is an array consisting of an element type uint32 and an element count uint64. If the array element type is a scalar such as uint64 (type 10, 8 bytes), we can seek forward by count * 8 bytes directly instead of looping per element. However, if the code forgets to include type 10, 11, and 12 in the scalar width table, it raises an unsupported value type exception. Let's inspect the table and add a unit test covering uint64 arrays.\n</think>\nThe failure occurs because the scalar size lookup table omits 64-bit integer and floating-point GGUF types (10, 11, and 12). When an array metadata entry uses `GGUF_TYPE_UINT64`, the reader falls through to the unsupported-type branch. Adding `{10: 8, 11: 8, 12: 8}` to `GGUF_SCALAR_SIZES` resolves the issue cleanly while keeping O(1) skipping for numeric arrays.<|im_end|>",
+      "Distributed lock managers must carefully balance liveness against safety during network partitions. If a client acquires a lease and subsequently pauses during a long garbage-collection cycle, another node may acquire the same lease before the paused client resumes writing to shared storage. Issuing monotonically increasing fencing tokens alongside every lease allows the storage server to reject stale writes deterministically, regardless of clock drift or process pauses."
+    ],
+    "zh_ko_control": [
+      "<|im_start|>user\n请用简明清晰的简体中文解释什么是数据库事务的隔离级别，并举例说明不可重复读和幻读的区别。<|im_end|>\n<|im_start|>assistant\n<think>\n用户希望用简体中文解释数据库事务的隔离级别，以及不可重复读和幻读的区别。我需要清晰列出读未提交、读已提交、可重复读和串行化四种标准级别，并给出简明例子。\n</think>\n数据库事务的隔离级别用于控制多个并发事务之间数据的可见性，标准 SQL 定义了四个级别：读未提交、读已提交、可重复读以及串行化。不可重复读指的是同一个事务在两次读取同一行记录之间，另一个事务修改并提交了该行数据，导致前后读取结果不一致；而幻读指的是同一事务按相同条件再次查询范围数据时，另一个事务插入或删除了符合条件的新行，导致结果集的记录数量发生变化。<|im_end|>",
+      "<|im_start|>user\n한국어로 비동기 프로그래밍에서 이벤트 루프가 어떻게 동작하는지 간단히 설명해 주세요.<|im_end|>\n<|im_start|>assistant\n<think>\n사용자가 한국어로 비동기 프로그래밍의 이벤트 루프 동작 원리를 간단히 설명해 달라고 요청했다. 단일 스레드에서 콜백 큐와 태스크를 순환 처리하는 구조를 명확히 정리하자.\n</think>\n비동기 프로그래밍에서 이벤트 루프는 단일 스레드 안에서 여러 작업을 효율적으로 번갈아 실행하는 핵심 스케줄러입니다. 네트워크 요청이나 파일 입출력처럼 대기 시간이 긴 작업이 발생하면 실행을 잠시 멈추고 제어권을 루프에 반환하여 다른 준비된 작업을 먼저 처리합니다. 입출력이 완료되어 알림이 도착하면 해당 작업이 다시 대기열에 들어가 순서대로 이어서 실행되므로, 적은 자원으로도 높은 동시성을 유지할 수 있습니다.<|im_end|>"
+    ]
+  }
+}
