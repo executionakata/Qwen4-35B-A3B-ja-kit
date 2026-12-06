@@ -29,7 +29,7 @@
   "_notes": {
     "zero_runtime_overhead": "Passing --native-head-gguf AFTER --native overrides output.weight with the 417 MB v0.4.0 conditional Q6_K head (zeroed foreign/ZH rows + conditionally damped English prose + bit-identical JA/code/special rows) with zero runtime overhead.",
     "coding_vs_creative_cvec": "For coding / agent sessions prioritizing lowest KL divergence on English/code, you can OMIT the 4 --control-vector / --cvec-* options (9 array entries) and run output-head-ja-cond-a20-q6_k.gguf solo. Keep CVEC (--cvec-mode project, Strata-only) for maximum Japanese fluency / lowest ja_novel PPL.",
-    "loop_passes_semantics": "In Strata v0.2.26+, `--loop-passes 2` in args_snippet sets the load-time maximum loop capacity, while `sampling.loop_passes: 1` sets the per-request default (clients can pass `loop_passes: 2` per request for deep audits).",
+    "loop_passes_semantics": "In Strata v0.2.26+, `--loop-passes 2` in args_snippet sets the load-time maximum loop capacity, while `sampling.loop_passes: 1` sets the per-request default. Keep `loop_passes: 1` when using `cond_a20` (+ CVEC), since both `probe_ja_v1.bin` and `qwen4_ja_project_gs.gguf` are calibrated on `loop_passes=1` hidden states; for `loop_passes: 2` deep audits, prefer probe-free `output-head-ja-strict-q6_k.gguf` or runtime `ja-strict` `logit_bias`.",
     "pure_zeroing_alternative": "For bit-identical unbanned logits (max |Δz| = 0.0) without English-prose damping, point --native-head-gguf to output-head-ja-strict-q6_k.gguf instead.",
     "minimum_quantization": "Use UD-Q4_K_S or higher (UD-Q4_K_S / UD-Q4_K_XL / Q8_0) when combining CVEC + Loop2 to avoid <think> repetition loops."
   }

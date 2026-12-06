@@ -41,6 +41,8 @@
 
 > [!WARNING]
 > **推奨モデル量子化（フルスタック運用は `UD-Q4_K_S` 以上）**: `CVEC` + Thinking + 公式 `Loop.safetensors` を併用するフル構成は **`UD-Q4_K_S` 以上**（`UD-Q4_K_S` / `UD-Q4_K_XL` / `Q8_0`）を使用してください（`UD-IQ4_XS` での `CVEC+Loop2` 併用時は `<think>` ループを確認済。一方 `UD-Q4_K_S` は全 `3` 条件 × `10` ラン = **`30/30`（100%）ループゼロ**）。※ `head_zero` 単体（`CVEC`/`Loop2` なし）は非禁止ロジット完全一致で動作します。Thinking では必ず公式モデルカード推奨サンプリング（`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`）を使用してください。
+>
+> **Loop 併用時の注意（`cond_a20` / `CVEC` は `loop_passes=1` 推奨）**: `head/probe_ja_v1.bin`（`cond_a20`）と `cvec/qwen4_ja_project_gs.gguf`（`L34..38`）はいずれも **`loop_passes=1`**（通常シングルパス）の隠れ状態で校正されています。公式 `Loop.safetensors` で `loop_passes=2` を有効化すると最終隠れ状態の分布がずれ、長文日本語での英語条件付き減衰・CVEC の効きが弱まります。`cond_a20`（＋CVEC）運用では **`loop_passes=1`** を推奨します。`loop_passes=2` を重視する場合は、プローブ非依存の純粋ゼロ化ヘッド（`output-head-ja-strict-q6_k.gguf`）または実行時 `ja-strict` `logit_bias` を使用してください（下記セクション3参照）。
 
 > [!CAUTION]
 > **ゼロ化ヘッド利用時のサンプラー要件**: 厳密ゼロ化が数学的に保証するのは `w_i · h == 0.0`（ロジット `0.0` であり `-inf` ではない）です。`UD-Q4_K_XL` 上の 24 点全語彙生 float32 実測では `min(z_(20)) = +7.33`・`min(z_(64)) = +5.85 > 0.0` を確認し、`top_k <= 64`（公式 `top_k=20` 含む）下で **Top-64 禁止語侵入 `0 / 5,994`** となりました（Strata は内部的に `top_k <= 64`）。ただし任意の未知入力で正の許可ロジットが `k` 個未満になった場合や、`llama.cpp` / Ollama / LM Studio で **`top_k=0` と `min_p=0.0` を両方無効化**した場合（実測最悪残余質量 `9.12%`）はゼロ化行にも非ゼロ確率が残ります。必ず **`top_k=20`** または `min_p >= 0.01` を有効にしてください（未知入力での無条件ハード遮断には Strata/`llama.cpp` の `logit_bias_pairs.json` `[id, false]` や文法マスクを使用）。
