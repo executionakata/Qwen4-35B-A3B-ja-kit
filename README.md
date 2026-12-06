@@ -15,6 +15,9 @@ When running `Qwen/Qwen4-35B-A3B` in Japanese — especially inside coding agent
 
 This toolkit eliminates foreign-script leakage **without mutating `lm_head` weights** (important on Qwen4, where `hyper_connection_mixer` feeds `lm_head` directly without a final `RMSNorm`, making naive weight-zeroing risky) — while preserving **100% of English coding and `<think>` reasoning quality**.
 
+> [!WARNING]
+> **Minimum Recommended Quantization (`UD-Q4_K_S` or higher)**: When applying this toolkit (`CVEC` + `logit_bias`, especially together with Thinking mode and official `Loop.safetensors`), use **`UD-Q4_K_S` or higher** (e.g., `UD-Q4_K_S`, `UD-Q4_K_XL`, `Q8_0`). On lower-precision quantizations below `UD-Q4_K_S` (such as `UD-IQ4_XS`), quantization noise can interact with steering/bias and trigger **runaway `<think>` repetition loops** on long prompts (in our 50-run ablation, `UD-IQ4_XS` looped on `loop_passes=2` even under official model-card sampling, whereas `UD-Q4_K_S` achieved **30/30 (100%)** clean completions with zero loops). Always use official Qwen4-35B-A3B model-card Thinking sampling (`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`).
+
 ## Headline Findings (v0.2.5)
 
 Across a **5-condition × 10-run (50-run)** real-world multi-file Python/ML/risk/ops code-audit benchmark (17K–41K prompt tokens, unlimited Thinking, official Qwen4 model-card sampling, blind line-by-line evaluation against ground-truth source code):
