@@ -2,7 +2,7 @@
 
 [English README](README.md)
 
-**Qwen4-35B-A3B**（および互換トークナイザの Qwen 系モデル）の日本語出力を安定化し、推論・コーディング・長編執筆品質を引き上げるためのオープンソース（**Apache-2.0**）ツールキットです。**Strata**・**llama.cpp**・**vLLM**・各種 OpenAI 互換サーバーで利用できます。
+**Qwen4-35B-A3B**（および互換トークナイザの Qwen 系モデル）の外国語混入を完全遮断し、日本語の推論・コーディング・長編執筆品質を引き上げるためのオープンソース（**Apache-2.0**）ツールキットです。**Strata**・**llama.cpp**・**Ollama**・**LM Studio**・**vLLM**・各種 OpenAI 互換サーバーで利用できます。
 
 ## 背景と解決する課題
 
@@ -13,31 +13,46 @@
 - **キリル文字・ハングルの突発的混入**（`автор`, `루프`, `허용`, `차단`, `리턴`）
 - **日本語小説・散文への不自然な英単語混入**
 
-本ツールキットは、`lm_head` の重みを破壊的にゼロ化することなく（Qwen4 は最終 `RMSNorm` なしで `hyper_connection_mixer` が `lm_head` に直結するため危険）、**`logit_bias` + Gram-Schmidt 直交化 Control Vector (`CVEC`) + 適切なサンプリング / 量子化 / 公式 Loop の組み合わせ** によって外国語混入を完全遮断しつつ、英語 `<think>` 推論・コーディング能力を 100% 維持します。
+### 2つの補完的な抑止方式（v0.3.0 新機能）
+
+1. **実行時オーバーヘッドゼロの `output.weight` 厳密ゼロ化（`head/patch_lm_head_ja.py`）— *v0.3.0 新規***：
+   - `output.weight` のうち `ja-strict` 禁止対象 **50,822 行** のみを厳密に `0x00` バイト化（重み `0.0` → ロジット厳密 `0.0`）し、残り **197,498 行** はビット完全一致（`max |Δz| = 0.0`）のまま無傷で保持します。
+   - **Strata 向け（`--native-head-gguf`）**：約4秒で **417 MB の単独ヘッド GGUF**（`output-head-ja-strict-q6_k.gguf`）を生成。**Strata 本体のソースパッチ不要**でアップデート後もそのまま動作し、Unsloth `UD-IQ4_XS` / `UD-Q4_K_S` / `UD-Q4_K_XL` の3量子化すべてで共用できます（3種の元 `output.weight` が SHA-256 `3aca187e...` で完全一致することを実測確認済）。
+   - **llama.cpp / Ollama / LM Studio 向け**：任意の Qwen4 GGUF（`Q6_K`, `Q8_0`, `Q5_K`, `Q4_K`, `F16`, `BF16`, `F32`, `IQ4_XS`, `IQ4_NL`, `MXFP4`）をストリーミング直接パッチ（`--out` / `--in-place`）可能。
+2. **実行時 `logit_bias`（`ban/generate_ban_list.py`）＋ Gram-Schmidt 直交化 Control Vector（`cvec/qwen4_ja_project_gs.gguf`）**：
+   - 長編日本語小説向けの英語散文ソフト抑制（`ja-novel` `-5.0`）や、リクエスト単位の動的 ON/OFF（`"logit_bias": {}`）を行いたい場合に最適です。
 
 > [!WARNING]
-> **推奨モデル量子化（`UD-Q4_K_S` 以上）に関する注意**: 本ツールキット（`CVEC` + `logit_bias`、特に Thinking モードや公式 `Loop.safetensors` 併用時）は、**`UD-Q4_K_S` 以上の量子化モデル（`UD-Q4_K_S` / `UD-Q4_K_XL` / `Q8_0` 等）** へ適用してください。`UD-Q4_K_S` 未満の低ビット量子化（`UD-IQ4_XS` 等）では量子化誤差とステアリング・バイアスが干渉し、長文プロンプトで **`<think>` 内の思考ループ（反復暴走）** が発生する可能性があります（計50ランの実測でも、`UD-IQ4_XS` は公式推奨サンプリング下でも `loop_passes=2` で思考ループが発生した一方、`UD-Q4_K_S` は **30/30（100%）思考ループゼロ** で完走しています）。あわせて、Thinking モードでは必ず公式モデルカード推奨サンプリング（`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`）を使用してください。
+> **推奨モデル量子化（`UD-Q4_K_S` 以上）に関する注意**: 本ツールキット（`CVEC` + `ja-strict` / ゼロ化ヘッド、特に Thinking モードや公式 `Loop.safetensors` 併用時）は、**`UD-Q4_K_S` 以上の量子化モデル（`UD-Q4_K_S` / `UD-Q4_K_XL` / `Q8_0` 等）** へ適用してください。`UD-Q4_K_S` 未満の低ビット量子化（`UD-IQ4_XS` 等）では量子化誤差とステアリング・バイアスが干渉し、長文プロンプトで **`<think>` 内の思考ループ（反復暴走）** が発生する可能性があります（計50ランの実測でも、`UD-IQ4_XS` は公式推奨サンプリング下でも `loop_passes=2` で思考ループが発生した一方、`UD-Q4_K_S` は **30/30（100%）思考ループゼロ** で完走しています）。あわせて、Thinking モードでは必ず公式モデルカード推奨サンプリング（`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`）を使用してください。
 
-## 主な検証結果（v0.2.5）
+> [!CAUTION]
+> **ゼロ化 `output.weight` ヘッド利用時のサンプラー要件**: 厳密ゼロ化では禁止トークンのロジットが厳密に `0.0` になります（符号反転リスクゼロ）。全6セグメント×4文脈長の計24点全語彙 float32 生ロジット実測で **`min(z_(20)) = +7.33`**・**`min(z_(64)) = +5.85`** を確認しており、**`top_k <= 64`（公式既定 `top_k=20` 含む）下では禁止トークンの採用確率は厳密に `0.000000%`** です（Strata は内部的に常に `top_k <= 64` で打ち切ります）。一方 `llama.cpp` / Ollama / LM Studio で **`top_k=0` かつ `min_p=0.0` の両方を無効化すると**、低確信位置で 50,822 個の `z=0.0` 行が最大 `9.12%`（平均 `0.50%`）の残余確率を持ち得ます。必ず **`top_k=20`（公式推奨）** または `min_p >= 0.01` を有効にしてください。
 
-実戦的な複数ファイル Python / ML / リスク管理 / 運用コード監査5問（入力 17K〜41K トークン・無制限思考・公式モデルカード推奨サンプリング）を **5条件 × 10ラン（計50ラン）** で実測し、実ソースコードと行単位照合のブラインド採点（100点満点）を実施した結果：
+## 主な検証結果（v0.3.0）
 
-1. **`UD-Q4_K_S` + `CVEC` + `ja-strict` + 公式 `Loop.safetensors` (`loop_passes=2`) が過去最高 `95 / 100` を達成**（`loop1=84` vs `loop2=95`, **`+11点`**、10/10 完走、思考ループ `0`、外国語スクリプト流出 `0`）。日本語調整なし `no-ja`（`91/100`・簡体字78＋ハングル16流出）と `ja-tech -2.5`（`83/100`）の双方を上回りました。
-2. **コーディング用途で `ja-strict` が `ja-tech (-2.5)` に圧勝した理由**：`STRATA_LOGPOS`（5,994 位置）解析により、`ja-tech (-2.5)` は `code` の英語確率質量を `-13.5%`、`agent` を `-14.8%` 削っていたことが判明。一方 **`ja-strict`** は外国語混入を **`0.000 / 1k tok`** へ完全遮断しつつ、`code` / `agent` の英語確率分布を **`100.0%` 無傷** で保持します。
-3. **Thinking モードは必ず公式モデルカード推奨サンプリングを使うこと**：`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`。旧来的な冷たい設定（`temperature=0.6` や `min_p=0.06`）は長文 `<think>` 中の反復ループを誘発します。
-4. **量子化 × 公式 `Loop.safetensors` の相性**：公式 `Qwen4-35B-A3B-Loop.safetensors`（`strata_dual_coda_loop_v1`）は K-quant（`UD-Q4_K_S` / `UD-Q4_K_XL`）で **`+7〜+11点`** の明確な精度向上と 100% 完走を示す一方、`UD-IQ4_XS` では2周目で量子化誤差が増幅されます（`+1` / `-13点`）。`UD-Q4_K_XL + CVEC` では日本語小説 PPL も全6条件最良の **`37.423`**（`-0.311`）を記録しました。
+1. **50,822 語 `output.weight` 厳密ゼロ化の完全検証（`UD-Q4_K_XL`, `quant_quality.py` 5,994 位置・実行時 `logit_bias` 完全オフ）**：
+   - **生ロジット完全一致証明**：24 点全語彙ダンプで禁止 1,219,728 要素の `max |z| = 0.0`、非禁止 4,739,952 要素の元ヘッドとの差分 **`max |Δz| = 0.0`（ビット完全一致）**。
+   - **全 5,994 位置で Top-1 一致率 `100.00%`**（`head_zero` vs `no_ja`、および `head_zero_cvec` vs `ja_cvec`）、`code`/`docs` KL **`0.00000`**、**Top-1 / Top-20 / Top-64 への禁止語侵入 `0 / 5,994`**。
+   - **日本語小説 PPL 過去最良を更新**：`37.734`（`no_ja`）→ `37.294`（`head_zero`, `-0.440`）→ **`37.006`**（`head_zero + CVEC`, **`-0.728`**）。外国語流出は **`0.000 / 1k tok`**、実推論 Thinking + Loop2（4,096 tok・簡体字挑発プロンプト含）でも **外国語流出 `0`**。
+2. **実戦コード監査 50 ラン（入力 17K〜41K トークン・実ソース照合ブラインド採点）**：
+   - **`UD-Q4_K_S` + `CVEC` + `ja-strict` + 公式 `Loop.safetensors` (`loop_passes=2`) が過去最高 `95 / 100`**（`loop1=84` vs `loop2=95`, **`+11点`**、10/10 完走、思考ループ `0`、外国語流出 `0`）。素の `no-ja`（`91/100`・簡体字78＋ハングル16流出）と `ja-tech -2.5`（`83/100`）の双方を上回りました。
+3. **コーディング用途で `ja-strict` が `ja-tech (-2.5)` に圧勝した理由**：
+   - `STRATA_LOGPOS`（5,994 位置）解析により、`ja-tech (-2.5)` は `code` の英語確率質量を `-13.5%`、`agent` を `-14.8%` 削っていた一方、**`ja-strict`** は外国語混入を **`0.000 / 1k tok`** へ遮断しつつ `code` / `agent` の英語確率分布を **`100.0%` 無傷** で保持します。
+4. **Thinking モードは必ず公式モデルカード推奨サンプリングを使うこと**：`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`。冷たい設定（`temperature=0.6` / `min_p=0.06`）は長文 `<think>` 中の反復ループを誘発します。
 
 ## 同梱コンポーネント
 
 | パス | 概要 |
 | --- | --- |
-| `ban/generate_ban_list.py` | 外部依存ゼロの Python CLI。`vocab.json` / `tokenizer.json` / `.gguf` から `logit_bias.json`・`logit_bias_pairs.json`・`ban_ids.txt`・`audit_report.json` を自動生成。`ja-strict`（コーディング・監査推奨：50,822語ハード禁止・英語ペナルティ0）、`ja-novel`（長編小説推奨：英語散文 `-5.0` ソフト抑制）、`ja-tech`（非コード英語 `-2.5` ソフト抑制）を搭載。 |
-| `cvec/qwen4_ja_project_gs.gguf` / `cvec/extract_and_build_cvec.py` | Apache-2.0 自作対比データ（`cvec/contrastive_ja_v1.json`）から構築した Gram-Schmidt 直交化 `project` モード Control Vector（314 KB、GGUF v3）。`code` Top-1 一致率 `98.4–98.7%`（`KL ~0.004`）を保ちつつ日本語 PPL を改善。 |
-| `patches/strata/default_logit_bias_file.patch` | Strata（`serve/server.py` + `serve/server_parts/http_api.py`）向けパッチ。設定 JSON に `sampling.logit_bias_file` / `sampling.logit_bias` を追加（初回以降は O(1) キャッシュ、リクエスト側で `"logit_bias": {}` を送れば無効化可）。 |
-| `patches/strata/loop_adapter_qwen4.patch` | Qwen4-35B-A3B 向け C++/CUDA `loop_adapter` 移植パッチ（学習済チェックポイント対応 + 実験的 `--loop-training-free` + `--lookup-max-t` 自動クランプ）。※本家 Strata `v0.2.26` 以降は公式 Loop に標準対応しています。 |
+| `head/patch_lm_head_ja.py` | **NEW (v0.3.0)**：外部依存ゼロの Python CLI。`output.weight` の `ja-strict` 50,822 行を厳密ゼロ化。Strata `--native-head-gguf` 用 417 MB 単独ヘッド抽出（`--extract-head-gguf`）、`llama.cpp`/Ollama/LM Studio 用 GGUF 直接パッチ（`--out` / `--in-place`）、検証モード（`--verify-only`）を搭載。 |
+| `ban/generate_ban_list.py` | 外部依存ゼロの Python CLI。`vocab.json` / `tokenizer.json` / `.gguf` から `logit_bias.json`・`logit_bias_pairs.json`・`ban_ids.txt`・`audit_report.json` を自動生成（`ja-strict` / `ja-novel` / `ja-tech`）。 |
+| `cvec/qwen4_ja_project_gs.gguf` / `cvec/extract_and_build_cvec.py` | Apache-2.0 自作対比データ（`cvec/contrastive_ja_v1.json`）から構築した Gram-Schmidt 直交化 `project` モード Control Vector（314 KB、GGUF v3）。`code` Top-1 一致率 `98.7%`（`KL 0.0042`）を保ちつつ日本語 PPL を改善。 |
+| `configs/strata_native_head_example.json` | **NEW (v0.3.0)**：`--native-head-gguf` を使った **Strata ソースパッチ不要** の設定例。 |
+| `configs/strata_sampling_example.json` | `default_logit_bias_file.patch` 経由で `ja-strict` / `ja-novel` を切り替える Strata 設定例。 |
+| `patches/strata/default_logit_bias_file.patch` | Strata 向け `sampling.logit_bias_file` 対応パッチ（小説向け `ja-novel` 等で実行時 `logit_bias` を使う場合のみ必要）。 |
+| `patches/strata/loop_adapter_qwen4.patch` | Qwen4-35B-A3B 向け C++/CUDA `loop_adapter` 移植パッチ（本家 Strata `v0.2.26` 以降は公式 Loop に標準対応）。 |
 | `benchmarks/prompts_v1.json` / `benchmarks/opencode_ja_eval.py` | 4カテゴリ20問の日本語品質・専門用語保持・能力回帰ベンチマーク。 |
 | `configs/opencode_system_prompt_ja.md` | Qwen4 の `3:1` GDN/QSA ハイブリッド構造向け末尾アンカー日本語指示テンプレート。 |
-| `configs/strata_sampling_example.json` | `Q8_0 PLE` + `CVEC` + 公式 `Loop.safetensors` + `ja-strict` + 公式モデルカード推奨サンプリングの Strata 設定例。 |
 
 ## クイックスタート
 
@@ -46,47 +61,66 @@ git clone https://github.com/executionakata/Qwen4-35B-A3B-ja-kit.git
 cd Qwen4-35B-A3B-ja-kit
 ```
 
-### 1. 日本語向け `logit_bias` リストを生成
+### 方式A（推奨・オーバーヘッドゼロ）：`output.weight` 厳密ゼロ化
 
-`--source` に `vocab.json`、`tokenizer.json`、または GGUF シャード1のいずれかを指定します（Python 標準ライブラリのみで動作）：
+#### 1. Strata — 417 MB 単独ヘッド生成（Strata 本体パッチ不要！）
+
+Python 標準ライブラリのみで約4秒で生成できます。生成された `output-head-ja-strict-q6_k.gguf` は Unsloth `UD-IQ4_XS` / `UD-Q4_K_S` / `UD-Q4_K_XL` の3量子化すべてで共用できます：
 
 ```bash
-# コーディング / OpenCode / コード監査向け（推奨・英語思考無干渉）
+python head/patch_lm_head_ja.py \
+  --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
+  --preset ja-strict \
+  --extract-head-gguf ./output-head-ja-strict-q6_k.gguf
+
+# 整合性検証（50,822 行が厳密に 0x00 であることを確認）
+python head/patch_lm_head_ja.py \
+  --gguf ./output-head-ja-strict-q6_k.gguf \
+  --vocab-source /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
+  --preset ja-strict \
+  --verify-only
+```
+
+Strata の設定 JSON で `--native` の**後ろ**に `--native-head-gguf /path/to/output-head-ja-strict-q6_k.gguf` を追記し、`cvec/qwen4_ja_project_gs.gguf:0.8`（`L34..38`）および `Q8_0` PLE と組み合わせて起動します（`configs/strata_native_head_example.json` 参照）。
+
+#### 2. llama.cpp / Ollama / LM Studio — GGUF 直接パッチ
+
+```bash
+# 新規 GGUF へストリーミング出力（非禁止行・他テンソルはビット完全一致でコピー）
+python head/patch_lm_head_ja.py \
+  --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
+  --preset ja-strict \
+  --out /path/to/Qwen4-35B-A3B-UD-Q4_K_S-ja-strict-00001-of-00002.gguf
+
+# 既存 GGUF を直接インプレース修正（要バックアップ・追加ディスク消費ゼロ）
+python head/patch_lm_head_ja.py \
+  --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
+  --preset ja-strict \
+  --in-place --yes-in-place
+```
+
+※ 分割 GGUF の場合、`output.weight` はシャード1（`00001-of-00002.gguf`）に含まれます。推論時は必ず `top_k=20`（公式既定）または `min_p >= 0.01` を有効にしてください。
+
+### 方式B：実行時 `logit_bias` 生成（長編小説向け `ja-novel` 等）
+
+```bash
+# コーディング / OpenCode / コード監査向け（50,822語ハード禁止・英語思考無干渉）
 python ban/generate_ban_list.py \
   --source /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
   --preset ja-strict \
   --out-dir ./ban_qwen4_ja_strict
 
-# 日本語小説・長編執筆向け（推奨・英語散文 -5.0 ソフト抑制）
+# 日本語小説・長編執筆向け（ja-strict + 英語散文 -5.0 ソフト抑制）
 python ban/generate_ban_list.py \
   --source /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
   --preset ja-novel \
   --out-dir ./ban_qwen4_ja_novel
 ```
 
-`Qwen4-35B-A3B`（語彙数 `248,320`）では `ja-strict` が **50,822 トークン** をハード禁止（`-100.0`）しつつ、JIS 第1・第2水準の正当な日本語・単一バイト/不完全 UTF-8 トークン・特殊制御トークン（`id >= 248044`）・日本語と重複する漢字語（`握手`, `依然`, `所以`, `非常`, `需要`, `可能`, `附近`, `皇后`, `特徴`, `最後`, `几帳面`, `並`, `破壊`, `高坏` 等）を厳格に保護します。
-
-### 2. 推論サーバーへ適用
-
-#### Strata（`Q8_0 PLE` + 公式 `Loop.safetensors` 推奨）
-
-1. Strata リポジトリへパッチを適用：
-   ```bash
-   git -C /path/to/Strata apply /path/to/Qwen4-35B-A3B-ja-kit/patches/strata/default_logit_bias_file.patch
-   ```
-2. `configs/strata_sampling_example.json` を参考に、`--ple-gguf`（`Q8_0` PLE）、`--control-vector-scaled`（`cvec/qwen4_ja_project_gs.gguf:0.8`, L34..38, `project`, `per-layer`）、`sampling.logit_bias_file` を設定します。
-3. **`sampling` 内で `temperature` / `top_p` / `top_k` / `min_p` を上書きしない**ことで、Strata が Qwen4-35B-A3B 公式モデルカード推奨値を自動適用します。
-
-#### llama.cpp / vLLM / OpenAI 互換サーバー
-
-- 生成された `logit_bias.json`（OpenAI / vLLM 形式）または `logit_bias_pairs.json`（`llama.cpp` `[id, false]` 形式）を読み込みます。
-- **Thinking 推奨サンプリング**: `temperature=1.0`, `top_p=0.95`, `top_k=20`, `min_p=0.0`, `presence_penalty=0.0`, `repetition_penalty=1.0`
-- **Non-Thinking 推奨サンプリング**: `temperature=0.7`, `top_p=0.8`, `top_k=20`, `min_p=0.0`, `presence_penalty=1.5`, `repetition_penalty=1.0`
-
-### 3. テスト・ベンチマーク実行
+### テスト・ベンチマーク実行
 
 ```bash
-# ユニットテスト（日本語保護インバリアント検証）
+# ユニットテスト（日本語保護＋GGUFヘッドゼロ化往復検証 10/10 PASS）
 python -m unittest discover -s tests -v
 
 # 20問日本語品質ベンチマーク
@@ -99,11 +133,11 @@ python benchmarks/opencode_ja_eval.py \
 
 ## 用途別ベスト構成まとめ
 
-| 用途 | 量子化 | Control Vector | `logit_bias` | 公式 `Loop.safetensors` | サンプリング |
+| 用途 | 量子化 | Control Vector | 外国語抑止 | 公式 `Loop.safetensors` | サンプリング |
 | --- | --- | --- | --- | --- | --- |
-| **日常コーディング / OpenCode** | `UD-Q4_K_XL` または `UD-Q4_K_S`（+ `Q8_0 PLE`） | `qwen4_ja_project_gs.gguf:0.8` (L34..38) | **`ja-strict`** | `loop_passes=1`（既定） | 公式モデルカード推奨 |
-| **深層コード監査 / 設計レビュー** | `UD-Q4_K_XL` または `UD-Q4_K_S`（+ `Q8_0 PLE`） | `qwen4_ja_project_gs.gguf:0.8` (L34..38) | **`ja-strict`** | **`loop_passes=2`** | 公式モデルカード推奨 |
-| **長編日本語小説執筆** | `UD-Q4_K_XL` または `UD-Q4_K_S`（+ `Q8_0 PLE`） | `qwen4_ja_project_gs.gguf:0.8` (L34..38) | **`ja-novel` (`-5.0`)** | **`loop_passes=2`** | 公式モデルカード推奨（必要に応じ `reasoning_budget_tokens: 8192`） |
+| **日常コーディング / OpenCode** | `UD-Q4_K_XL` または `UD-Q4_K_S`（+ `Q8_0 PLE`） | `qwen4_ja_project_gs.gguf:0.8` (L34..38) | **`--native-head-gguf`**（または `ja-strict` `logit_bias`） | `loop_passes=1`（既定） | 公式モデルカード推奨（`top_k=20`） |
+| **深層コード監査 / 設計レビュー** | `UD-Q4_K_XL` または `UD-Q4_K_S`（+ `Q8_0 PLE`） | `qwen4_ja_project_gs.gguf:0.8` (L34..38) | **`--native-head-gguf`**（または `ja-strict` `logit_bias`） | **`loop_passes=2`** | 公式モデルカード推奨（`top_k=20`） |
+| **長編日本語小説執筆** | `UD-Q4_K_XL` または `UD-Q4_K_S`（+ `Q8_0 PLE`） | `qwen4_ja_project_gs.gguf:0.8` (L34..38) | **`ja-novel` (`-5.0`)** `logit_bias`（`--native-head-gguf` 併用可） | **`loop_passes=2`** | 公式モデルカード推奨（必要に応じ `reasoning_budget_tokens: 8192`） |
 
 ## ライセンス
 

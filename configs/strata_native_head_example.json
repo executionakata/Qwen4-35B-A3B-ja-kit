@@ -1,0 +1,34 @@
+{
+  "_comment": "Zero-patch Strata run-config snippet for Qwen4-35B-A3B (UD-Q4_K_S / UD-Q4_K_XL) using the v0.3.0 standalone zeroed output head (--native-head-gguf). NO Strata source patches and NO runtime logit_bias_file required! Works identically across Unsloth UD-IQ4_XS / UD-Q4_K_S / UD-Q4_K_XL (recommend UD-Q4_K_S or higher). Leave temperature/top_p/top_k/min_p unset so Strata automatically applies official Qwen4-35B-A3B model-card sampling (Thinking: temp=1.0, top_p=0.95, top_k=20, min_p=0.0).",
+  "args_snippet": [
+    "--native-head-gguf",
+    "/path/to/output-head-ja-strict-q6_k.gguf",
+    "--ple-gguf",
+    "/path/to/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+    "--control-vector-scaled",
+    "/path/to/Qwen4-35B-A3B-ja-kit/cvec/qwen4_ja_project_gs.gguf:0.8",
+    "--control-vector-layer-range",
+    "34",
+    "38",
+    "--cvec-mode",
+    "project",
+    "--cvec-dir",
+    "per-layer",
+    "--loop-adapter",
+    "/path/to/Qwen4-35B-A3B-Loop.safetensors",
+    "--loop-passes",
+    "2",
+    "--loop-coda",
+    "universal"
+  ],
+  "qwen4_loop": "/path/to/Qwen4-35B-A3B-Loop.safetensors",
+  "loop_direct_t1": true,
+  "sampling": {
+    "loop_passes": 1
+  },
+  "_notes": {
+    "zero_runtime_overhead": "Passing --native-head-gguf AFTER --native overrides output.weight with the 417 MB 50,822-row-zeroed Q6_K head in 0.2 s, with exact 0.0000% banned probability under top_k <= 64 (official top_k=20) and bit-identical unbanned logits.",
+    "long_form_japanese_novel": "For long-form Japanese fiction where English prose words should also be softly suppressed, keep --native-head-gguf and optionally add a small runtime logit_bias_file for ja-novel (-5.0 English prose soft bias) or use strata_sampling_example.json.",
+    "minimum_quantization": "Use UD-Q4_K_S or higher (UD-Q4_K_S / UD-Q4_K_XL / Q8_0) to avoid <think> repetition loops."
+  }
+}
