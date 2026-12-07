@@ -73,6 +73,20 @@ class TestOpenCodeJaEval(unittest.TestCase):
         sc_empty = ev.score_response("   ")
         self.assertTrue(sc_empty["empty_content"])
 
+    def test_vietnamese_and_v041_zh_phrase_detection(self):
+        # Detects Vietnamese toned & horn vowels (both content and reasoning scoring path)
+        sc_vi = ev.score_response("劇画的ではなく kịch 画的で như となる。其中的には挂号と多渠道が尤其是多い。")
+        self.assertEqual(sc_vi["vietnamese_count"], 2)  # ị, ư
+        self.assertEqual(set(sc_vi["vietnamese_chars"]), {"ị", "ư"})
+        for hit in ("其中的", "挂号", "多渠道", "尤其是"):
+            self.assertIn(hit, sc_vi["zh_grammar_hits"])
+
+        # Japanese fixtures that must produce zero false positives
+        sc_ja = ev.score_response("埴輪 挂甲の武人、革新的な方法、最新の情報、暗渠道の構造。")
+        self.assertEqual(sc_ja["vietnamese_count"], 0)
+        self.assertEqual(sc_ja["jis2_simplified_count"], 0)
+        self.assertEqual(sc_ja["zh_grammar_hits"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

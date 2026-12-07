@@ -81,6 +81,32 @@ ZH_GRAMMAR_PATTERNS = [
     r"看不",
     r"需要的",
     r"硬編碼",
+    r"多渠道",
+    r"其中的",
+    r"其中包括",
+    r"在其中",
+    r"参与其中",
+    r"在新的",
+    r"有了新的",
+    r"在新的一年里",
+    r"有新的",
+    r"或以其他方式",
+    r"其他的",
+    r"以及其他",
+    r"或者其他",
+    r"尤其是",
+    r"尤其是在",
+    r"尤其在",
+    r"挂号",
+    r"壁挂",
+    r"挂牌",
+    r"挂在",
+    r"挂着",
+    r"挂机",
+    r"挂了",
+    r"挂靠",
+    r"挂件",
+    r"外挂",
 ]
 ZH_GRAMMAR_RE = re.compile("|".join(ZH_GRAMMAR_PATTERNS))
 
@@ -110,6 +136,7 @@ def score_response(
     jis2_simp_chars: List[str] = []
     cyrillic_chars: List[str] = []
     hangul_chars: List[str] = []
+    vietnamese_chars: List[str] = []
     han_total = 0
 
     for ch in prose:
@@ -126,6 +153,8 @@ def score_response(
             cyrillic_chars.append(ch)
         elif c == "hangul":
             hangul_chars.append(ch)
+        elif c == "vietnamese":
+            vietnamese_chars.append(ch)
 
     zh_hits = ZH_GRAMMAR_RE.findall(prose)
     en_prose_hits = UNNATURAL_EN_PROSE_RE.findall(prose)
@@ -152,6 +181,8 @@ def score_response(
         "cyrillic_count": len(cyrillic_chars),
         "cyrillic_chars": sorted(set(cyrillic_chars)),
         "hangul_count": len(hangul_chars),
+        "vietnamese_count": len(vietnamese_chars),
+        "vietnamese_chars": sorted(set(vietnamese_chars)),
         "zh_grammar_hits": zh_hits,
         "unnatural_en_prose_hits": en_prose_hits,
         "tech_term_retention": retention,
@@ -262,8 +293,8 @@ def main() -> None:
 
     for sname in selected:
         items = suite_data[sname]
-        s_non_jis = s_han_total = s_jis2 = s_cyr = s_han = s_zh = s_en = 0
-        s_empty = s_reason_non_jis = 0
+        s_non_jis = s_han_total = s_jis2 = s_cyr = s_han = s_vi = s_zh = s_en = 0
+        s_empty = s_reason_non_jis = s_reason_vi = 0
         s_rates: List[float] = []
         s_ret: List[float] = []
         s_reg: List[bool] = []
@@ -299,6 +330,7 @@ def main() -> None:
             s_jis2 += sc["jis2_simplified_count"]
             s_cyr += sc["cyrillic_count"]
             s_han += sc["hangul_count"]
+            s_vi += sc["vietnamese_count"]
             s_zh += len(sc["zh_grammar_hits"])
             s_en += len(sc["unnatural_en_prose_hits"])
             if sc["empty_content"]:
@@ -307,6 +339,7 @@ def main() -> None:
                 s_rates.append(sc["non_jis_han_rate"])
             if rsc is not None:
                 s_reason_non_jis += rsc["non_jis_han_count"]
+                s_reason_vi += rsc["vietnamese_count"]
             if sc["tech_term_retention"] is not None:
                 s_ret.append(sc["tech_term_retention"])
             if sc["regression_hit"] is not None:
@@ -321,9 +354,11 @@ def main() -> None:
             "non_jis_han_rate_pooled": round(s_non_jis / s_han_total, 6) if s_han_total > 0 else 0.0,
             "non_jis_han_rate_macro_avg": round(sum(s_rates) / len(s_rates), 6) if s_rates else 0.0,
             "reasoning_non_jis_han_total": s_reason_non_jis,
+            "reasoning_vietnamese_total": s_reason_vi,
             "jis2_simplified_total": s_jis2,
             "cyrillic_total": s_cyr,
             "hangul_total": s_han,
+            "vietnamese_total": s_vi,
             "zh_grammar_hits_total": s_zh,
             "unnatural_en_prose_hits_total": s_en,
             "tech_term_retention_avg": round(sum(s_ret) / len(s_ret), 4) if s_ret else None,

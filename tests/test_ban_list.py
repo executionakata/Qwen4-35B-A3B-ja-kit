@@ -253,6 +253,60 @@ class TestBanListGenerator(unittest.TestCase):
         self.assertEqual(plan["soft_en_ids"], [6, 7, 8, 9])
         self.assertEqual(plan["protected"]["tech_code_tokens"], 5)
 
+    def test_vietnamese_classification_and_v041_collision_guards(self):
+        # Vietnamese toned vowels (U+1EA0..U+1EF9) + horn vowels (Ơ/ơ/Ư/ư)
+        for ch in ("\u1ea0", "\u1ecb", "\u1ef9", "Ơ", "ơ", "Ư", "ư"):
+            self.assertEqual(gbl.classify_char(ch), "vietnamese", f"{ch!r} should be vietnamese")
+        # Adjacent boundaries & non-Vietnamese Latin must stay "other"
+        for ch in ("\u1e9f", "\u1efa", "ẞ", "Ẁ", "ḍ", "ṭ", "ṇ", "ō", "ū", "đ", "Đ", "ă", "Ă"):
+            self.assertEqual(gbl.classify_char(ch), "other", f"{ch!r} should remain other")
+
+        # Unified resolver: ja-strict includes vietnamese; ja-zh-only excludes it; --keep-vietnamese removes it
+        self.assertIn("vietnamese", gbl.resolve_ban_categories("ja-strict"))
+        self.assertNotIn("vietnamese", gbl.resolve_ban_categories("ja-strict", keep_vietnamese=True))
+        self.assertNotIn("vietnamese", gbl.resolve_ban_categories("ja-zh-only"))
+        self.assertIn("vietnamese", gbl.resolve_ban_categories("ja-scripts-only"))
+
+        # Canonical GGUF special ID keys must be registered
+        for key in (
+            "tokenizer.ggml.unknown_token_id",
+            "tokenizer.ggml.separator_token_id",
+            "tokenizer.ggml.padding_token_id",
+        ):
+            self.assertIn(key, gbl._GGUF_SPECIAL_ID_KEYS)
+
+        # Rejected Japanese/BPE collision candidates MUST NOT be in STRICT_SAFE_ZH_EXACT_TOKENS or JIS2
+        for keep_ja in (
+            "挂", "新的", "其他", "渠道", "其中", "其中最", "更新的", "清新的", "最新的",
+            "全新的", "新的一", "新的一年", "及其他", "其他人", "其他方式", "尤其", "及其",
+        ):
+            self.assertNotIn(keep_ja, gbl.STRICT_SAFE_ZH_EXACT_TOKENS)
+            self.assertNotIn(keep_ja, gbl.JIS2_SIMPLIFIED_VARIANTS)
+
+        # Build plan with vietnamese + new multi-char safe ZH phrases without KeyError
+        b2u = {v: k for k, v in gbl.unicode_to_bytes_map().items()}
+        enc = lambda s: "".join(b2u[b] for b in s.encode("utf-8"))
+        entries = [
+            (0, enc(" kịch"), True),
+            (1, enc(" như"), True),
+            (2, enc("挂"), True),       # protected for 埴輪 挂甲の武人
+            (3, enc("挂号"), True),     # multi-char ZH-only -> banned
+            (4, enc("多渠道"), True),   # multi-char ZH-only -> banned
+            (5, enc("其中的"), True),   # multi-char ZH-only -> banned
+            (6, enc("在新的"), True),   # multi-char ZH-only -> banned
+            (7, enc("尤其是"), True),   # multi-char ZH-only -> banned
+            (8, enc("新的"), True),     # protected for 革新的 -> [革, 新的]
+            (9, enc("暗渠道"), True),   # protected
+        ]
+        plan = gbl.build_ban_plan(
+            entries,
+            special_start=100,
+            categories=gbl.resolve_ban_categories("ja-strict"),
+            zh_exact_phrases=set(gbl.STRICT_SAFE_ZH_EXACT_TOKENS),
+        )
+        self.assertEqual(set(plan["banned_ids"]), {0, 1, 3, 4, 5, 6, 7})
+        self.assertEqual(plan["counts_by_category"]["vietnamese"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

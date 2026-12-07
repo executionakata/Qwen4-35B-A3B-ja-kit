@@ -183,6 +183,37 @@ STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "损坏",
     "坏了",
     "好坏",
+    # v0.4.1 audited multi-character Chinese-only JIS-kanji compounds (zero JA/BPE collision):
+    # Note: bare '挂' (埴輪 挂甲の武人), '新的' (革新的 -> [革, 新的]), '其他' (statutory JA),
+    # '渠道' (暗渠道), '其中'/'其中最' (其中の一つ/其中最有力), '更新的'/'清新的'/'最新的' (最新の/最新的中実績),
+    # '新的一'/'新的一年' (革新的一年), '及其他'/'其他人'/'尤其'/'及其' are intentionally NOT banned.
+    "挂号",
+    "壁挂",
+    "挂牌",
+    "挂在",
+    "挂着",
+    "挂机",
+    "挂了",
+    "挂靠",
+    "挂件",
+    "壁挂炉",
+    "外挂",
+    "多渠道",
+    "其中的",
+    "其中包括",
+    "在其中",
+    "参与其中",
+    "在新的",
+    "有了新的",
+    "在新的一年里",
+    "有新的",
+    "或以其他方式",
+    "其他的",
+    "以及其他",
+    "或者其他",
+    "尤其是",
+    "尤其是在",
+    "尤其在",
 )
 
 
@@ -250,6 +281,11 @@ def classify_char(ch: str, *, include_jis2004: bool = False) -> str:
         return "cyrillic"
     if 0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F:
         return "hangul"
+    # Vietnamese toned vowels (U+1EA0..U+1EF9) + exclusively Vietnamese horn vowels (Ơ/ơ/Ư/ư).
+    # Intentionally excludes U+1E00..U+1E9F (German ẞ, Welsh Ẁ, IAST Sanskrit ḍ/ṭ/ṇ/ṃ/ṣ),
+    # Đ/đ (Croatian/Sami), and Ă/ă (Romanian). Controllable via --keep-vietnamese.
+    if (0x1EA0 <= cp <= 0x1EF9) or cp in (0x01A0, 0x01A1, 0x01AF, 0x01B0):
+        return "vietnamese"
     if (0x4E00 <= cp <= 0x9FFF) or (0x3400 <= cp <= 0x4DBF) or (0x20000 <= cp <= 0x2FA1F):
         if ch in JIS2_SIMPLIFIED_VARIANTS:
             return "jis2_simplified_variants"
@@ -261,6 +297,46 @@ def classify_char(ch: str, *, include_jis2004: bool = False) -> str:
     if 0x0900 <= cp <= 0x097F:
         return "devanagari"
     return "other"
+
+
+PRESET_CATEGORIES: Dict[str, Tuple[str, ...]] = {
+    "ja-scripts-only": ("non_jis_han", "cyrillic", "hangul", "vietnamese"),
+    "ja-zh-only": ("non_jis_han", "jis2_simplified_variants", "zh_exact_phrases"),
+    "ja-strict": ("non_jis_han", "jis2_simplified_variants", "zh_exact_phrases", "cyrillic", "hangul", "vietnamese"),
+    "ja-strict-plus-extra": (
+        "non_jis_han",
+        "jis2_simplified_variants",
+        "zh_exact_phrases",
+        "cyrillic",
+        "hangul",
+        "vietnamese",
+        "arabic",
+        "thai",
+        "devanagari",
+    ),
+    "ja-novel": ("non_jis_han", "jis2_simplified_variants", "zh_exact_phrases", "cyrillic", "hangul", "vietnamese"),
+    "ja-tech": ("non_jis_han", "jis2_simplified_variants", "zh_exact_phrases", "cyrillic", "hangul", "vietnamese"),
+}
+
+
+def resolve_ban_categories(
+    preset: str,
+    *,
+    keep_cyrillic: bool = False,
+    keep_hangul: bool = False,
+    keep_vietnamese: bool = False,
+) -> Set[str]:
+    """Single authoritative hard-ban category resolver shared across all CLIs."""
+    if preset not in PRESET_CATEGORIES:
+        raise ValueError(f"Unknown preset {preset!r} (expected one of {sorted(PRESET_CATEGORIES)})")
+    cats = set(PRESET_CATEGORIES[preset])
+    if keep_cyrillic:
+        cats.discard("cyrillic")
+    if keep_hangul:
+        cats.discard("hangul")
+    if keep_vietnamese:
+        cats.discard("vietnamese")
+    return cats
 
 
 _GGUF_SCALAR_SIZES: Dict[int, int] = {
@@ -275,9 +351,12 @@ _GGUF_SPECIAL_ID_KEYS: Set[str] = {
     "tokenizer.ggml.bos_token_id",
     "tokenizer.ggml.eos_token_id",
     "tokenizer.ggml.unk_token_id",
+    "tokenizer.ggml.unknown_token_id",
     "tokenizer.ggml.pad_token_id",
+    "tokenizer.ggml.padding_token_id",
     "tokenizer.ggml.eot_token_id",
     "tokenizer.ggml.sep_token_id",
+    "tokenizer.ggml.separator_token_id",
     "tokenizer.ggml.cls_token_id",
     "tokenizer.ggml.mask_token_id",
 }
@@ -717,12 +796,16 @@ def build_ban_plan(
         "jis2_simplified_variants": [],
         "cyrillic": [],
         "hangul": [],
+        "vietnamese": [],
         "arabic": [],
         "thai": [],
         "devanagari": [],
         "zh_exact_phrases": [],
         "en_prose_soft": [],
     }
+    unknown_cats = set(categories) - set(by_category.keys())
+    if unknown_cats:
+        raise ValueError(f"Unknown ban categories: {sorted(unknown_cats)}")
     protected_special = 0
     protected_incomplete_utf8 = 0
     protected_single_byte = 0
@@ -879,15 +962,16 @@ def main() -> None:
         "--preset",
         choices=("ja-scripts-only", "ja-zh-only", "ja-strict", "ja-strict-plus-extra", "ja-novel", "ja-tech"),
         default="ja-strict",
-        help="ja-scripts-only: non-JIS Han + Cyrillic + Hangul; "
-             "ja-zh-only: non-JIS Han + JIS-2 simplified + Chinese-only exact tokens (keeps Cyrillic and Hangul); "
-             "ja-strict: ja-zh-only + Cyrillic + Hangul (50,798 tokens on Qwen4); "
+        help="ja-scripts-only: non-JIS Han + Cyrillic + Hangul + Vietnamese vowels; "
+             "ja-zh-only: non-JIS Han + JIS-2 simplified + Chinese-only exact tokens (keeps Cyrillic, Hangul, Vietnamese); "
+             "ja-strict: ja-zh-only + Cyrillic + Hangul + Vietnamese vowels; "
              "ja-strict-plus-extra: + Arabic/Thai/Devanagari; "
              "ja-novel: ja-strict + -5.0 soft bias on multi-letter English prose tokens for Japanese creative writing; "
              "ja-tech: ja-strict + soft bias (-2.5 default) on non-code English prose tokens for coding/OpenCode",
     )
     ap.add_argument("--keep-cyrillic", action="store_true", help="Do not ban Cyrillic tokens (Russian/Ukrainian/etc.)")
     ap.add_argument("--keep-hangul", action="store_true", help="Do not ban Hangul tokens (Korean)")
+    ap.add_argument("--keep-vietnamese", action="store_true", help="Do not ban Vietnamese toned/horn vowel tokens")
     ap.add_argument("--special-start", type=int, default=None, help="Override first special token ID to protect")
     ap.add_argument("--bias", type=float, default=-100.0, help="Hard ban logit bias value (default: -100.0)")
     ap.add_argument(
@@ -922,20 +1006,17 @@ def main() -> None:
     entries, hint, explicit_special = load_vocab_with_specials(resolved_source)
     special_start = args.special_start if args.special_start is not None else hint
 
-    cats: Set[str] = {"non_jis_han"}
-    if args.preset != "ja-zh-only":
-        if not args.keep_cyrillic:
-            cats.add("cyrillic")
-        if not args.keep_hangul:
-            cats.add("hangul")
+    cats = resolve_ban_categories(
+        args.preset,
+        keep_cyrillic=args.keep_cyrillic,
+        keep_hangul=args.keep_hangul,
+        keep_vietnamese=args.keep_vietnamese,
+    )
     zh_phrases: Set[str] = set()
     soft_en_prose = args.preset in ("ja-novel", "ja-tech")
     protect_tech_code = args.preset == "ja-tech"
-    if args.preset in ("ja-zh-only", "ja-strict", "ja-strict-plus-extra", "ja-novel", "ja-tech"):
-        cats.update({"jis2_simplified_variants", "zh_exact_phrases"})
+    if "zh_exact_phrases" in cats:
         zh_phrases.update(STRICT_SAFE_ZH_EXACT_TOKENS)
-    if args.preset == "ja-strict-plus-extra":
-        cats.update({"arabic", "thai", "devanagari"})
     if args.extra_zh_phrases is not None:
         cats.add("zh_exact_phrases")
         for line in args.extra_zh_phrases.read_text(encoding="utf-8-sig").splitlines():

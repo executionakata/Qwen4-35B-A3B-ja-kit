@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Build training-free conditional Japanese LM heads (Strata standalone Q6_K head + llama.cpp LoRA)
-for Qwen4-35B-A3B using the 2048-d linear Japanese-prose probe `a_ja`.
+"""Build training-free conditional Japanese LM heads (Strata standalone head, full-GGUF patch,
+and llama.cpp Rank-1 LoRA) for Qwen4-35B-A3B using the 2048-d linear Japanese-prose probe `a_ja`.
 
 Mathematical principle (Delta W_out = b_mask @ a_ja^T):
   - At the lm_head input h = gr_read(R) in R^2048, our 5-fold CV Ridge probe satisfies:
@@ -8,18 +8,24 @@ Mathematical principle (Delta W_out = b_mask @ a_ja^T):
       a_ja . h ~= +0.01  during English <think> spans (OOF AUROC = 0.99915)
       a_ja . h ~= -0.02  during standalone source code
       a_ja . h ~= +0.06  during explicit Chinese/Korean prompts
-  - Mode A (`--extract-cond-head-gguf`, Strata `--native-head-gguf`, ~417 MB):
-      1. `ja-strict` foreign-script/ZH rows -> strictly zeroed (`0x00` -> exact logit 0.0)
-      2. Non-code English prose rows -> w'_i = w_i - alpha_i * a_ja (re-quantized to Q6_K)
+  - Mode A (`--extract-cond-head-gguf`, Strata `--native-head-gguf`, ~417 MB Q6_K):
+      1. Hard-banned foreign-script/ZH rows -> strictly zeroed (`0x00` -> exact logit 0.0)
+      2. Non-code English prose rows -> w'_i = w_i - alpha_i * a_ja (re-quantized to source type)
       3. All Japanese, programming keywords/identifiers (`snake_case`, `.py`, `-rf`, etc.),
-         ALL-CAPS acronyms, digits, punctuation, incomplete UTF-8, and special tokens ->
-         100% BIT-IDENTICAL untouched Q6_K bytes!
-  - Mode B (`--export-lora-gguf`, llama.cpp `--lora`, ~0.5 MiB, Rank-1 F16, Experimental):
+         curated proper-noun tech coinages, ALL-CAPS acronyms, digits, punctuation, incomplete
+         UTF-8, and special tokens -> 100% BIT-IDENTICAL untouched source bytes!
+  - Mode B (`--out-full-gguf`, llama.cpp / Ollama / LM Studio full/shard GGUF):
+      Stream-copies the source GGUF verbatim while applying the exact same conditional `output.weight`
+      editing to the output file (never modifies source; supports Q6_K, Q8_0, F32, F16, BF16).
+  - Mode C (`--export-lora-gguf`, llama.cpp `--lora`, ~0.96 MiB Rank-1 F32 default):
       Exports a standard llama.cpp GGUF LoRA (`output.weight.lora_a` [2048, 1],
       `output.weight.lora_b` [1, 248320], alpha = rank = 1.0) applying conditional suppression
       to BOTH foreign scripts (-foreign_penalty) AND English prose slips (-alpha_lower / -alpha_title)
-      proportional to `a_ja . h`. Note: format & math verified by unit tests; live llama-server
-      execution should be smoke-tested on your target llama.cpp build.
+      proportional to `a_ja . h`.
+      NOTE: `qwen4-ja-cond-lora.gguf` (with foreign_penalty > 0) is for UNPATCHED base GGUFs only;
+      do NOT stack it on a row-zeroed `head_zero` GGUF unless passing `--foreign-penalty 0`, because
+      negative `a_ja . h` in code would shift zeroed rows slightly positive. For hard `<think>`
+      foreign-script suppression in llama.cpp, prefer Mode B (`--out-full-gguf`).
 
 License: Apache-2.0
 """
@@ -53,9 +59,49 @@ LOWER_EN_PROSE_RE = re.compile(r"^[ \t]*[a-z]{2,}[a-z']*$")
 TITLE_EN_PROSE_RE = re.compile(r"^[ \t]*[A-Z][a-z]{2,}[a-z']*$")
 ALLCAPS_EN_RE = re.compile(r"^[ \t]*[A-Z]{2,4}$")
 
+# Named steering coefficient profiles: (alpha_lower, alpha_title)
+PROFILE_PRESETS: Dict[str, Tuple[float, float]] = {
+    "coding": (2.0, 0.8),
+    "novel": (3.0, 1.8),
+}
+
+# Head-local curated TitleCase proper-noun / non-dictionary tech coinages protected from
+# conditional TitleCase damping (kept separate from `generate_ban_list.TECH_CODE_ALLOWLIST`
+# so runtime `ja-tech` ban behavior is untouched). Intentionally excludes ordinary English
+# dictionary words that double as brands (e.g., Apple, Word, Spring, Edge, Line, Reading).
+COND_HEAD_PROPER_NOUN_ALLOWLIST: Set[str] = {
+    "Google",
+    "Windows",
+    "Linux",
+    "Ubuntu",
+    "Debian",
+    "Firefox",
+    "Chrome",
+    "Safari",
+    "Android",
+    "Nvidia",
+    "Unicode",
+    "Markdown",
+    "Kotlin",
+    "Django",
+    "Docker",
+    "Qwen",
+    "Anthropic",
+    "Unsloth",
+    "Strata",
+    "Ollama",
+    "Tokyo",
+    "Kyoto",
+    "Osaka",
+}
+
+SUPPORTED_COND_TYPES: Tuple[str, ...] = ("Q6_K", "Q8_0", "F32", "F16", "BF16")
+
 GGUF_TYPE_FLOAT32 = 6
+GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
 FP16_MAX = 65504.0
+BF16_MAX = 3.38953139e38
 
 
 def dequantize_q6_k(raw_blocks: np.ndarray) -> np.ndarray:
@@ -85,7 +131,6 @@ def quantize_q6_k(values: np.ndarray) -> np.ndarray:
     if not np.isfinite(x).all():
         raise ValueError("Non-finite input passed to quantize_q6_k")
     n = x.shape[0]
-    # Sub-block max abs and ideal scale
     amax = np.max(np.abs(x), axis=-1)  # (n, 16)
     s_ideal = amax / np.float32(31.0)  # (n, 16)
     s_max = np.max(s_ideal, axis=-1, keepdims=True)  # (n, 1)
@@ -134,17 +179,87 @@ def quantize_q6_k(values: np.ndarray) -> np.ndarray:
     return out
 
 
+def dequantize_q8_0(raw_blocks: np.ndarray) -> np.ndarray:
+    """GGML-compatible Q8_0 dequantizer in pure NumPy.
+    Layout: 34 bytes per 32-value block -> little-endian FP16 scale `d` at [0:2], int8 `qs[32]` at [2:34].
+    """
+    b = np.ascontiguousarray(raw_blocks, dtype=np.uint8).reshape(-1, 34)
+    d = np.ascontiguousarray(b[:, :2]).view("<f2").astype(np.float32)  # (n, 1)
+    qs = np.ascontiguousarray(b[:, 2:34]).view(np.int8).astype(np.float32)  # (n, 32)
+    out = np.where(d != 0.0, d * qs, np.float32(0.0))
+    return out.reshape(-1, 32)
+
+
+def quantize_q8_0(values: np.ndarray) -> np.ndarray:
+    """GGML-compatible Q8_0 quantizer matching `quantize_row_q8_0_ref`:
+      - Float32 scale `d = max(|x|) / 127.0`, stored as little-endian FP16 at [0:2].
+      - Scales by `1 / d` (float32 `d`, guarding zero/subnormal underflow to exact 34 zero bytes).
+      - Applies C `roundf` (halfway away from zero) and strictly clips `qs` to `[-127, +127]`
+        (avoiding both subnormal wrap-around and AVX2 `-128` sign overflow).
+    Input: (n_blocks, 32) float32 -> (n_blocks, 34) uint8.
+    """
+    x = np.ascontiguousarray(values, dtype=np.float32)
+    if x.size == 0 or x.size % 32 != 0:
+        raise ValueError(f"quantize_q8_0 requires non-empty input with size divisible by 32 (got shape={x.shape})")
+    x = x.reshape(-1, 32)
+    if not np.isfinite(x).all():
+        raise ValueError("Non-finite input passed to quantize_q8_0")
+    n = x.shape[0]
+    amax = np.max(np.abs(x), axis=-1, keepdims=True)  # (n, 1)
+    d_f32 = amax / np.float32(127.0)  # (n, 1)
+    if float(np.max(d_f32)) > FP16_MAX:
+        raise ValueError(
+            f"Q8_0 block scale overflow: max d={float(np.max(d_f32)):.6g} exceeds FP16_MAX ({FP16_MAX})"
+        )
+    with np.errstate(over="raise", invalid="raise"):
+        d_f16 = d_f32.astype("<f2")  # (n, 1)
+    d_stored = d_f16.astype(np.float32)  # (n, 1)
+    if not np.isfinite(d_stored).all():
+        raise ValueError("Non-finite FP16 scale `d` produced in quantize_q8_0")
+
+    # Zero out blocks whose stored FP16 scale is 0.0 (all-zero or deep subnormal underflow)
+    nonzero = d_stored > 0.0
+    # Ensure canonical +0.0 (0x0000) for zero blocks
+    d_f16_clean = np.where(nonzero, d_f16, np.float16(0.0)).astype("<f2")
+    # Compute scaled values safely using float32 `d_f32` (GGML reference)
+    safe_d = np.where(nonzero, d_f32, np.float32(1.0))
+    scaled = np.where(nonzero, x / safe_d, np.float32(0.0))
+    # C roundf semantics: halfway away from zero, strictly clipped to [-127, 127]
+    rounded = np.trunc(scaled + np.copysign(np.float32(0.5), scaled))
+    qs_i8 = np.where(nonzero, np.clip(rounded, -127.0, 127.0), np.float32(0.0)).astype(np.int8)
+
+    out = np.empty((n, 34), dtype=np.uint8)
+    out[:, :2] = d_f16_clean.view(np.uint8)
+    out[:, 2:34] = qs_i8.view(np.uint8)
+    return out
+
+
+def _assert_supported_cond_type(type_name: str) -> None:
+    if type_name not in SUPPORTED_COND_TYPES:
+        raise NotImplementedError(
+            f"Conditional row re-quantization supports {SUPPORTED_COND_TYPES} (got {type_name!r})"
+        )
+
+
 def _dequantize_rows(raw_mat: np.ndarray, type_name: str, ne0: int) -> np.ndarray:
     if type_name == "Q6_K":
-        return dequantize_q6_k(raw_mat.reshape(-1, 210)).reshape(-1, ne0)
-    if type_name == "F32":
-        return np.ascontiguousarray(raw_mat).view("<f4").astype(np.float32).reshape(-1, ne0)
-    if type_name == "F16":
-        return np.ascontiguousarray(raw_mat).view("<f2").astype(np.float32).reshape(-1, ne0)
-    if type_name == "BF16":
+        out = dequantize_q6_k(raw_mat.reshape(-1, 210)).reshape(-1, ne0)
+    elif type_name == "Q8_0":
+        out = dequantize_q8_0(raw_mat.reshape(-1, 34)).reshape(-1, ne0)
+    elif type_name == "F32":
+        out = np.ascontiguousarray(raw_mat).view("<f4").astype(np.float32).reshape(-1, ne0)
+    elif type_name == "F16":
+        out = np.ascontiguousarray(raw_mat).view("<f2").astype(np.float32).reshape(-1, ne0)
+    elif type_name == "BF16":
         u16 = np.ascontiguousarray(raw_mat).view("<u2")
-        return (u16.astype(np.uint32) << 16).view(np.float32).reshape(-1, ne0)
-    raise NotImplementedError(f"Conditional row re-quantization currently supports Q6_K/F32/F16/BF16 (got {type_name})")
+        out = (u16.astype(np.uint32) << 16).view(np.float32).reshape(-1, ne0)
+    else:
+        raise NotImplementedError(
+            f"Conditional row re-quantization supports {SUPPORTED_COND_TYPES} (got {type_name!r})"
+        )
+    if not np.isfinite(out).all():
+        raise ValueError(f"Non-finite weights decoded from source {type_name} rows")
+    return out
 
 
 def _quantize_rows(w_f32: np.ndarray, type_name: str, row_bytes: int) -> np.ndarray:
@@ -153,6 +268,8 @@ def _quantize_rows(w_f32: np.ndarray, type_name: str, row_bytes: int) -> np.ndar
     n_rows = w_f32.shape[0]
     if type_name == "Q6_K":
         return quantize_q6_k(w_f32.reshape(-1, 256)).reshape(n_rows, row_bytes)
+    if type_name == "Q8_0":
+        return quantize_q8_0(w_f32.reshape(-1, 32)).reshape(n_rows, row_bytes)
     if type_name == "F32":
         return np.ascontiguousarray(w_f32, dtype="<f4").view(np.uint8).reshape(n_rows, row_bytes)
     if type_name == "F16":
@@ -164,10 +281,14 @@ def _quantize_rows(w_f32: np.ndarray, type_name: str, row_bytes: int) -> np.ndar
             raise ValueError("Non-finite F16 weights produced")
         return arr.view(np.uint8).reshape(n_rows, row_bytes)
     if type_name == "BF16":
+        if float(np.max(np.abs(w_f32))) > BF16_MAX:
+            raise ValueError(f"BF16 weight overflow: max |w|={float(np.max(np.abs(w_f32))):.6g} > {BF16_MAX}")
         u32 = np.ascontiguousarray(w_f32, dtype="<f4").view(np.uint32)
         u32 = u32 + np.uint32(0x7FFF) + ((u32 >> np.uint32(16)) & np.uint32(1))
         return (u32 >> np.uint32(16)).astype("<u2").view(np.uint8).reshape(n_rows, row_bytes)
-    raise NotImplementedError(f"Conditional row re-quantization currently supports Q6_K/F32/F16/BF16 (got {type_name})")
+    raise NotImplementedError(
+        f"Conditional row re-quantization supports {SUPPORTED_COND_TYPES} (got {type_name!r})"
+    )
 
 
 def build_conditional_en_penalties(
@@ -185,6 +306,7 @@ def build_conditional_en_penalties(
       - All special tokens (tid >= special_start or tid in special_ids), single-byte tokens, incomplete UTF-8
       - All programming keywords, builtins, stdlib modules, camelCase/PascalCase/snake_case
         code tokens (`gbl.is_ja_tech_protected`)
+      - Curated TitleCase tech/proper-noun coinages (`COND_HEAD_PROPER_NOUN_ALLOWLIST`)
       - All technical 2..4-letter ALL-CAPS acronyms (API, GPU, SQL, HTTP, JSON, OK, NG, etc.)
     """
     u2b = gbl.unicode_to_bytes_map()
@@ -208,17 +330,17 @@ def build_conditional_en_penalties(
         if not stripped:
             continue
 
-        # Only classify tokens matching English prose regexes (fullmatch avoids trailing-newline `$` match);
-        # tokens with leading/internal `_`, `.`, `-`, `/`, digits (`_dedupe`, `.py`, `.md`, `.com`, `-rf`,
-        # `.Client`, `utf8`) fail all three regexes and stay 100% bit-identical!
         is_lower = LOWER_EN_PROSE_RE.fullmatch(text) is not None
         is_title = not is_lower and TITLE_EN_PROSE_RE.fullmatch(text) is not None
         is_allcaps = not is_lower and not is_title and ALLCAPS_EN_RE.fullmatch(text) is not None
         if not (is_lower or is_title or is_allcaps):
             continue
 
-        # Protect code keywords/identifiers and keep-list acronyms
-        if stripped in gbl.TECH_CODE_ALLOWLIST or stripped in gbl.JA_NOVEL_KEEP_ASCII:
+        if (
+            stripped in gbl.TECH_CODE_ALLOWLIST
+            or stripped in gbl.JA_NOVEL_KEEP_ASCII
+            or stripped in COND_HEAD_PROPER_NOUN_ALLOWLIST
+        ):
             counts["protected_tech_code"] += 1
             continue
         if gbl.is_ja_tech_protected(text):
@@ -265,8 +387,112 @@ def _validate_penalties(en_penalties: Dict[int, float], ne1: int) -> Dict[int, f
         fp = float(pen)
         if not math.isfinite(fp) or fp < 0.0:
             raise ValueError(f"Penalty must be finite and >= 0 for tid {tid}: {pen!r}")
-        out[tid] = fp
+        # Skip 0.0 penalties so zero-penalty rows are byte-copied verbatim rather than re-quantized
+        if fp > 0.0:
+            out[tid] = fp
     return out
+
+
+def _kv_f32(key: str, val: float) -> bytes:
+    return plh._gguf_str(key) + struct.pack("<If", GGUF_TYPE_FLOAT32, float(val))
+
+
+def _copy_exact_with_hash(fin, fout, n_bytes: int, file_hasher=None) -> None:
+    rem = n_bytes
+    while rem > 0:
+        chunk = fin.read(min(rem, plh.STREAM_CHUNK_BYTES))
+        if not chunk:
+            raise EOFError(f"Unexpected EOF while copying {n_bytes} bytes ({rem} remaining)")
+        fout.write(chunk)
+        if file_hasher is not None:
+            file_hasher.update(chunk)
+        rem -= len(chunk)
+
+
+def _stream_cond_patch_tensor(
+    fin,
+    fout,
+    *,
+    ne0: int,
+    ne1: int,
+    type_name: str,
+    row_bytes: int,
+    a_ja: np.ndarray,
+    ban_set: Set[int],
+    clean_penalties: Dict[int, float],
+    compute_hash: bool = True,
+    file_hasher=None,
+) -> Dict[str, object]:
+    """Stream-patch `ne1` rows of `output.weight` from `fin` to `fout`:
+      - rows in `ban_set` -> exact `0x00` bytes (hard-ban always takes precedence)
+      - rows in `clean_penalties` (> 0.0) -> `w'_i = w_i - penalty_i * a_ja` re-quantized to `type_name`
+      - all other rows -> copied verbatim (100% bit-identical)
+    """
+    zero_row = b"\x00" * row_bytes
+    rows_per_chunk = max(1, (8 * 1024 * 1024) // row_bytes)
+    h_before = hashlib.sha256() if compute_hash else None
+    h_after = hashlib.sha256() if compute_hash else None
+
+    n_zeroed = 0
+    n_steered = 0
+    n_untouched = 0
+    max_requant_err = 0.0
+
+    r = 0
+    while r < ne1:
+        batch = min(rows_per_chunk, ne1 - r)
+        raw = plh._read_exact(fin, batch * row_bytes)
+        if h_before is not None:
+            h_before.update(raw)
+
+        buf = bytearray(raw)
+        steer_local_idxs: List[int] = []
+        steer_alphas: List[float] = []
+        for i in range(batch):
+            tid = r + i
+            if tid in ban_set:
+                s = i * row_bytes
+                buf[s : s + row_bytes] = zero_row
+                n_zeroed += 1
+            elif tid in clean_penalties:
+                steer_local_idxs.append(i)
+                steer_alphas.append(clean_penalties[tid])
+                n_steered += 1
+            else:
+                n_untouched += 1
+
+        if steer_local_idxs:
+            raw_mat = np.frombuffer(raw, dtype=np.uint8).reshape(batch, row_bytes)
+            sub_raw = np.ascontiguousarray(raw_mat[steer_local_idxs])
+            w_f32 = _dequantize_rows(sub_raw, type_name, ne0)
+            alphas = np.asarray(steer_alphas, dtype=np.float32)[:, None]
+            w_new = w_f32 - alphas * a_ja[None, :]
+            if not np.isfinite(w_new).all():
+                raise ValueError("Non-finite weights produced during conditional steering")
+            sub_q_bytes = _quantize_rows(w_new, type_name, row_bytes)
+            w_rt = _dequantize_rows(sub_q_bytes, type_name, ne0)
+            if not np.isfinite(w_rt).all():
+                raise ValueError("Non-finite weights detected after re-quantization roundtrip")
+            max_requant_err = max(max_requant_err, float(np.max(np.abs(w_rt - w_new))))
+            for idx_k, local_i in enumerate(steer_local_idxs):
+                s = local_i * row_bytes
+                buf[s : s + row_bytes] = sub_q_bytes[idx_k].tobytes()
+
+        fout.write(buf)
+        if h_after is not None:
+            h_after.update(buf)
+        if file_hasher is not None:
+            file_hasher.update(buf)
+        r += batch
+
+    return {
+        "rows_zeroed_hard": n_zeroed,
+        "rows_cond_steered": n_steered,
+        "rows_bit_identical": n_untouched,
+        "max_requant_err": round(max_requant_err, 6),
+        "tensor_sha256_before": h_before.hexdigest() if h_before is not None else None,
+        "tensor_sha256_after": h_after.hexdigest() if h_after is not None else None,
+    }
 
 
 def build_baked_cond_head_gguf(
@@ -277,11 +503,14 @@ def build_baked_cond_head_gguf(
     en_penalties: Dict[int, float],
     *,
     preset_label: str = "ja-cond-v1",
+    alpha_lower: Optional[float] = None,
+    alpha_title: Optional[float] = None,
+    compute_hash: bool = True,
 ) -> Dict[str, object]:
-    """Create a 417 MB standalone Q6_K head GGUF for Strata `--native-head-gguf`:
+    """Create a compact standalone head GGUF for Strata `--native-head-gguf`:
       - hard_ban_ids -> exact 0x00 bytes
-      - en_penalties -> w'_i = w_i - penalty_i * a_ja (re-quantized to Q6_K)
-      - all other rows -> 100% bit-identical original Q6_K bytes!
+      - en_penalties (> 0.0) -> w'_i = w_i - penalty_i * a_ja (re-quantized to source type)
+      - all other rows -> 100% bit-identical original bytes!
     """
     plh._assert_distinct_paths([src_gguf], [out_gguf])
     info = plh.inspect_gguf_tensor(src_gguf, tensor_name="output.weight")
@@ -292,12 +521,18 @@ def build_baked_cond_head_gguf(
     row_bytes = int(info["row_bytes"])
     total_bytes = int(info["total_bytes"])
     abs_offset = int(info["abs_offset"])
+    _assert_supported_cond_type(type_name)
     if a_ja.shape != (ne0,) or not np.isfinite(a_ja).all():
         raise ValueError(f"Invalid probe vector: shape={a_ja.shape}, expected ({ne0},) with finite values")
     clean_ban_ids = plh._validate_row_ids(hard_ban_ids, ne1, label="hard_ban_ids")
     clean_penalties = _validate_penalties(en_penalties, ne1)
 
     inherited_kvs = plh._read_raw_kv_entries(src_gguf)
+    extra_kvs: List[bytes] = []
+    if alpha_lower is not None:
+        extra_kvs.append(_kv_f32("qwen4_ja_kit.alpha_lower", alpha_lower))
+    if alpha_title is not None:
+        extra_kvs.append(_kv_f32("qwen4_ja_kit.alpha_title", alpha_title))
     header = plh.build_standalone_head_header(
         tensor_name="output.weight",
         ne0=ne0,
@@ -307,66 +542,32 @@ def build_baked_cond_head_gguf(
         preset_label=preset_label,
         rows_zeroed=len(clean_ban_ids),
         inherited_kvs=inherited_kvs,
+        extra_kvs=extra_kvs or None,
     )
 
     ban_set = set(clean_ban_ids)
-    zero_row = b"\x00" * row_bytes
     tmp_path = plh._make_temp_path(out_gguf)
-
-    rows_per_chunk = 4096
-    h_out = hashlib.sha256()
-    n_zeroed = 0
-    n_steered = 0
-    n_untouched = 0
-    max_requant_err = 0.0
+    file_hasher = hashlib.sha256() if compute_hash else None
 
     try:
         with open(src_gguf, "rb") as fin, open(tmp_path, "wb") as fout:
             fout.write(header)
+            if file_hasher is not None:
+                file_hasher.update(header)
             fin.seek(abs_offset)
-            r = 0
-            while r < ne1:
-                batch = min(rows_per_chunk, ne1 - r)
-                raw = plh._read_exact(fin, batch * row_bytes)
-                buf = bytearray(raw)
-
-                # Collect rows in this batch needing English conditional steering
-                steer_local_idxs: List[int] = []
-                steer_alphas: List[float] = []
-                for i in range(batch):
-                    tid = r + i
-                    if tid in ban_set:
-                        s = i * row_bytes
-                        buf[s : s + row_bytes] = zero_row
-                        n_zeroed += 1
-                    elif tid in clean_penalties:
-                        steer_local_idxs.append(i)
-                        steer_alphas.append(clean_penalties[tid])
-                        n_steered += 1
-                    else:
-                        n_untouched += 1
-
-                if steer_local_idxs:
-                    raw_mat = np.frombuffer(raw, dtype=np.uint8).reshape(batch, row_bytes)
-                    sub_raw = np.ascontiguousarray(raw_mat[steer_local_idxs])
-                    w_f32 = _dequantize_rows(sub_raw, type_name, ne0)
-                    alphas = np.asarray(steer_alphas, dtype=np.float32)[:, None]
-                    w_new = w_f32 - alphas * a_ja[None, :]
-                    if not np.isfinite(w_new).all():
-                        raise ValueError("Non-finite weights produced during conditional steering")
-                    sub_q_bytes = _quantize_rows(w_new, type_name, row_bytes)
-                    # Verify dequantized roundtrip finiteness and track max error across ALL chunks
-                    w_rt = _dequantize_rows(sub_q_bytes, type_name, ne0)
-                    if not np.isfinite(w_rt).all():
-                        raise ValueError("Non-finite weights detected after re-quantization roundtrip")
-                    max_requant_err = max(max_requant_err, float(np.max(np.abs(w_rt - w_new))))
-                    for idx_k, local_i in enumerate(steer_local_idxs):
-                        s = local_i * row_bytes
-                        buf[s : s + row_bytes] = sub_q_bytes[idx_k].tobytes()
-
-                fout.write(buf)
-                h_out.update(buf)
-                r += batch
+            stream_res = _stream_cond_patch_tensor(
+                fin,
+                fout,
+                ne0=ne0,
+                ne1=ne1,
+                type_name=type_name,
+                row_bytes=row_bytes,
+                a_ja=a_ja,
+                ban_set=ban_set,
+                clean_penalties=clean_penalties,
+                compute_hash=compute_hash,
+                file_hasher=file_hasher,
+            )
             fout.flush()
             os.fsync(fout.fileno())
 
@@ -379,28 +580,110 @@ def build_baked_cond_head_gguf(
             tmp_path.unlink(missing_ok=True)
         raise
 
-    hf = hashlib.sha256()
-    with open(out_gguf, "rb") as f:
-        while True:
-            b = f.read(16 * 1024 * 1024)
-            if not b:
-                break
-            hf.update(b)
-
     return {
         "mode": "extract-cond-head-gguf",
         "quant_type": type_name,
         "dims": [ne0, ne1],
         "rows_total": ne1,
-        "rows_zeroed_hard": n_zeroed,
-        "rows_cond_steered": n_steered,
-        "rows_bit_identical": n_untouched,
+        "rows_zeroed_hard": stream_res["rows_zeroed_hard"],
+        "rows_cond_steered": stream_res["rows_cond_steered"],
+        "rows_bit_identical": stream_res["rows_bit_identical"],
         "probe_l2_norm": round(float(np.linalg.norm(a_ja)), 6),
-        "max_requant_err": round(max_requant_err, 6),
+        "max_requant_err": stream_res["max_requant_err"],
         "output_bytes": expected_size,
         "output_path": str(out_gguf),
-        "tensor_sha256": h_out.hexdigest(),
-        "file_sha256": hf.hexdigest(),
+        "tensor_sha256": stream_res["tensor_sha256_after"],
+        "tensor_sha256_before": stream_res["tensor_sha256_before"],
+        "tensor_sha256_after": stream_res["tensor_sha256_after"],
+        "file_sha256": file_hasher.hexdigest() if file_hasher is not None else None,
+    }
+
+
+def patch_full_cond_gguf(
+    src_gguf: Path,
+    out_gguf: Path,
+    a_ja: np.ndarray,
+    hard_ban_ids: List[int],
+    en_penalties: Dict[int, float],
+    *,
+    tensor_name: str = "output.weight",
+    compute_hash: bool = True,
+    allow_nonsplit_name: bool = False,
+) -> Dict[str, object]:
+    """Stream-copy a full/shard GGUF verbatim while conditionally patching ONLY `output.weight`
+    (for llama.cpp / Ollama / LM Studio). Never modifies `src_gguf`.
+    """
+    plh._assert_distinct_paths([src_gguf], [out_gguf])
+    info = plh.inspect_gguf_tensor(src_gguf, tensor_name=tensor_name)
+    plh._validate_split_output_path(src_gguf, out_gguf, info, allow_nonsplit_name=allow_nonsplit_name)
+
+    ne0 = int(info["ne0"])
+    ne1 = int(info["ne1"])
+    type_name = str(info["type_name"])
+    row_bytes = int(info["row_bytes"])
+    total_bytes = int(info["total_bytes"])
+    abs_offset = int(info["abs_offset"])
+    file_size = int(info["file_size"])
+    _assert_supported_cond_type(type_name)
+    if a_ja.shape != (ne0,) or not np.isfinite(a_ja).all():
+        raise ValueError(f"Invalid probe vector: shape={a_ja.shape}, expected ({ne0},) with finite values")
+    clean_ban_ids = plh._validate_row_ids(hard_ban_ids, ne1, label="hard_ban_ids")
+    clean_penalties = _validate_penalties(en_penalties, ne1)
+
+    ban_set = set(clean_ban_ids)
+    tmp_path = plh._make_temp_path(out_gguf)
+    file_hasher = hashlib.sha256() if compute_hash else None
+
+    try:
+        with open(src_gguf, "rb") as fin, open(tmp_path, "wb") as fout:
+            # 1. Verbatim prefix before output.weight
+            _copy_exact_with_hash(fin, fout, abs_offset, file_hasher=file_hasher)
+            # 2. Conditionally patched output.weight
+            stream_res = _stream_cond_patch_tensor(
+                fin,
+                fout,
+                ne0=ne0,
+                ne1=ne1,
+                type_name=type_name,
+                row_bytes=row_bytes,
+                a_ja=a_ja,
+                ban_set=ban_set,
+                clean_penalties=clean_penalties,
+                compute_hash=compute_hash,
+                file_hasher=file_hasher,
+            )
+            # 3. Verbatim tail after output.weight
+            tail_bytes = file_size - (abs_offset + total_bytes)
+            _copy_exact_with_hash(fin, fout, tail_bytes, file_hasher=file_hasher)
+            fout.flush()
+            os.fsync(fout.fileno())
+
+        if tmp_path.stat().st_size != file_size:
+            raise IOError(f"Patched GGUF size mismatch: expected {file_size}, got {tmp_path.stat().st_size}")
+        os.replace(tmp_path, out_gguf)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    return {
+        "mode": "patch-full-cond-gguf",
+        "tensor_name": tensor_name,
+        "quant_type": type_name,
+        "dims": [ne0, ne1],
+        "rows_total": ne1,
+        "rows_zeroed_hard": stream_res["rows_zeroed_hard"],
+        "rows_cond_steered": stream_res["rows_cond_steered"],
+        "rows_bit_identical": stream_res["rows_bit_identical"],
+        "probe_l2_norm": round(float(np.linalg.norm(a_ja)), 6),
+        "max_requant_err": stream_res["max_requant_err"],
+        "split_count": info.get("split_count"),
+        "split_no": info.get("split_no"),
+        "output_bytes": file_size,
+        "output_path": str(out_gguf),
+        "tensor_sha256_before": stream_res["tensor_sha256_before"],
+        "tensor_sha256_after": stream_res["tensor_sha256_after"],
+        "file_sha256": file_hasher.hexdigest() if file_hasher is not None else None,
     }
 
 
@@ -414,17 +697,20 @@ def export_llama_cpp_lora_gguf(
     architecture: str = "qwen4exp",
     foreign_penalty: float = 6.0,
     expected_embd: Optional[int] = None,
+    lora_dtype: str = "f32",
+    alpha_lower: Optional[float] = None,
+    alpha_title: Optional[float] = None,
+    profile_label: Optional[str] = None,
 ) -> Dict[str, object]:
-    """Export a Rank-1 F16 GGUF LoRA (`output.weight.lora_a`, `output.weight.lora_b`)
+    """Export a Rank-1 GGUF LoRA (`output.weight.lora_a`, `output.weight.lora_b`)
     for llama.cpp (`--lora`), with alpha = rank = 1.0 (effective scale = 1.0).
 
-    Because hard_ban_ids and en_penalties are disjoint and share the exact same probe direction
-    `a_ja`, a single Rank-1 matrix `Delta W = b @ a_ja^T` is mathematically identical to Rank-2
-    at half the file size (~0.5 MiB) and half the GEMV bandwidth.
-
-    Note: Experimental — GGUF structure and FP16 arithmetic are verified by unit tests; live
-    `llama-server` loading should be verified against your specific llama.cpp build.
+    Defaults to `f32` (`~0.96 MiB`, `a_scale = 1.0`) to guarantee 4-byte GPU row alignment
+    on Rank-1 `lora_b` (`ne = [1, n_vocab]`) and exact FP32 arithmetic without FP16 rounding loss.
+    Optional `lora_dtype="f16"` exports `~0.48 MiB` with `a_scale = 16.0`.
     """
+    if lora_dtype not in ("f32", "f16"):
+        raise ValueError(f"Unsupported lora_dtype={lora_dtype!r} (expected 'f32' or 'f16')")
     if a_ja.ndim != 1 or a_ja.size == 0 or not np.isfinite(a_ja).all():
         raise ValueError(f"Invalid probe vector for LoRA export: shape={a_ja.shape}")
     n_embd = int(a_ja.shape[0])
@@ -439,70 +725,93 @@ def export_llama_cpp_lora_gguf(
     clean_ban_ids = plh._validate_row_ids(hard_ban_ids, n_vocab, label="hard_ban_ids")
     clean_penalties = _validate_penalties(en_penalties, n_vocab)
     rank = 1
+    ban_set = set(clean_ban_ids)
 
-    # In llama.cpp GGUF LoRA:
-    #   lora_a: ne = [n_embd, rank] -> shape (rank, n_embd) in row-major C order
-    #   lora_b: ne = [rank, n_vocab] -> shape (n_vocab, rank) in row-major C order
-    #   effective delta: (lora_b @ lora_a) * (alpha / rank)
-    # Power-of-two scale (16x on lora_a, 1/16 on lora_b) avoids FP16 subnormal underflow on tiny
-    # probe entries while cancelling out identically in the product.
-    a_scale = 16.0
-    max_a_scaled = float(np.max(np.abs(a_ja))) * a_scale
-    if max_a_scaled > FP16_MAX:
-        raise ValueError(
-            f"LoRA lora_a FP16 overflow: max |a_ja * {a_scale}| = {max_a_scaled:.6g} > {FP16_MAX}"
-        )
-    max_pen = max([fpen] + list(clean_penalties.values()))
-    if max_pen / a_scale > FP16_MAX:
-        raise ValueError(
-            f"LoRA lora_b FP16 overflow: max |penalty / {a_scale}| = {max_pen / a_scale:.6g} > {FP16_MAX}"
-        )
-
-    with np.errstate(over="raise", invalid="raise"):
-        lora_a = (a_ja * np.float32(a_scale)).astype("<f2").reshape(rank, n_embd)
-        lora_b_f32 = np.zeros((n_vocab, rank), dtype=np.float32)
-        ban_set = set(clean_ban_ids)
-        for tid in clean_ban_ids:
-            lora_b_f32[tid, 0] = -fpen / a_scale
+    if lora_dtype == "f32":
+        ggml_type = GGML_TYPE_F32
+        a_scale = 1.0
+        lora_a = np.ascontiguousarray(a_ja, dtype="<f4").reshape(rank, n_embd)
+        lora_b = np.zeros((n_vocab, rank), dtype="<f4")
+        if fpen > 0.0:
+            for tid in clean_ban_ids:
+                lora_b[tid, 0] = -fpen
         for tid, pen in clean_penalties.items():
             if tid not in ban_set:
-                lora_b_f32[tid, 0] = -pen / a_scale
-        lora_b = lora_b_f32.astype("<f2")
+                lora_b[tid, 0] = -pen
+        a_bytes = lora_a.tobytes()
+        b_bytes = lora_b.tobytes()
+    else:
+        ggml_type = GGML_TYPE_F16
+        a_scale = 16.0
+        max_a_scaled = float(np.max(np.abs(a_ja))) * a_scale
+        if max_a_scaled > FP16_MAX:
+            raise ValueError(
+                f"LoRA lora_a FP16 overflow: max |a_ja * {a_scale}| = {max_a_scaled:.6g} > {FP16_MAX}"
+            )
+        max_pen = max([fpen] + list(clean_penalties.values()))
+        if max_pen / a_scale > FP16_MAX:
+            raise ValueError(
+                f"LoRA lora_b FP16 overflow: max |penalty / {a_scale}| = {max_pen / a_scale:.6g} > {FP16_MAX}"
+            )
+        with np.errstate(over="raise", invalid="raise"):
+            lora_a = (a_ja * np.float32(a_scale)).astype("<f2").reshape(rank, n_embd)
+            lora_b_f32 = np.zeros((n_vocab, rank), dtype=np.float32)
+            if fpen > 0.0:
+                for tid in clean_ban_ids:
+                    lora_b_f32[tid, 0] = -fpen / a_scale
+            for tid, pen in clean_penalties.items():
+                if tid not in ban_set:
+                    lora_b_f32[tid, 0] = -pen / a_scale
+            lora_b = lora_b_f32.astype("<f2")
+        if not np.isfinite(lora_a.astype(np.float32)).all() or not np.isfinite(lora_b.astype(np.float32)).all():
+            raise ValueError("Non-finite FP16 value produced in LoRA export")
+        a_bytes = np.ascontiguousarray(lora_a, dtype="<f2").tobytes()
+        b_bytes = np.ascontiguousarray(lora_b, dtype="<f2").tobytes()
 
-    if not np.isfinite(lora_a.astype(np.float32)).all() or not np.isfinite(lora_b.astype(np.float32)).all():
-        raise ValueError("Non-finite FP16 value produced in LoRA export")
-
-    def _kv_f32(key: str, val: float) -> bytes:
-        return plh._gguf_str(key) + struct.pack("<If", GGUF_TYPE_FLOAT32, val)
+    desc_parts = ["v0.4.1", f"Rank-1 {lora_dtype.upper()}"]
+    if profile_label:
+        desc_parts.append(profile_label)
+    if alpha_lower is not None and alpha_title is not None:
+        desc_parts.append(f"a={alpha_lower:.2g}/t={alpha_title:.2g}")
+    general_name = f"Qwen4-35B-A3B Conditional Japanese Fix LoRA ({', '.join(desc_parts)})"
 
     kvs = [
         plh._kv_str("general.architecture", architecture),
         plh._kv_str("general.type", "adapter"),
-        plh._kv_str("general.name", "Qwen4-35B-A3B Conditional Japanese Fix LoRA (v0.4.0, Rank-1)"),
+        plh._kv_str("general.name", general_name),
         plh._kv_str("general.license", "apache-2.0"),
         plh._kv_u32("general.alignment", 32),
         plh._kv_str("adapter.type", "lora"),
         _kv_f32("adapter.lora.alpha", float(rank)),
     ]
+    if alpha_lower is not None:
+        kvs.append(_kv_f32("qwen4_ja_kit.alpha_lower", alpha_lower))
+    if alpha_title is not None:
+        kvs.append(_kv_f32("qwen4_ja_kit.alpha_title", alpha_title))
 
-    a_bytes = np.ascontiguousarray(lora_a, dtype="<f2").tobytes()
-    b_bytes = np.ascontiguousarray(lora_b, dtype="<f2").tobytes()
     b_off = ((len(a_bytes) + 31) // 32) * 32
 
     hdr = b"GGUF" + struct.pack("<IQQ", 3, 2, len(kvs)) + b"".join(kvs)
     hdr += plh._gguf_str("output.weight.lora_a") + struct.pack("<I", 2) + struct.pack("<QQ", n_embd, rank)
-    hdr += struct.pack("<IQ", GGML_TYPE_F16, 0)
+    hdr += struct.pack("<IQ", ggml_type, 0)
     hdr += plh._gguf_str("output.weight.lora_b") + struct.pack("<I", 2) + struct.pack("<QQ", rank, n_vocab)
-    hdr += struct.pack("<IQ", GGML_TYPE_F16, b_off)
+    hdr += struct.pack("<IQ", ggml_type, b_off)
     hdr += b"\x00" * ((-len(hdr)) % 32)
 
     tmp = plh._make_temp_path(out_lora)
+    file_hasher = hashlib.sha256()
     try:
         with open(tmp, "wb") as f:
             f.write(hdr)
+            file_hasher.update(hdr)
             f.write(a_bytes)
-            f.write(b"\x00" * (b_off - len(a_bytes)))
+            file_hasher.update(a_bytes)
+            pad_mid = b"\x00" * (b_off - len(a_bytes))
+            if pad_mid:
+                f.write(pad_mid)
+                file_hasher.update(pad_mid)
             f.write(b_bytes)
+            file_hasher.update(b_bytes)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, out_lora)
@@ -510,45 +819,111 @@ def export_llama_cpp_lora_gguf(
         tmp.unlink(missing_ok=True)
         raise
 
-    sha = hashlib.sha256(out_lora.read_bytes()).hexdigest()
     return {
         "mode": "export-lora-gguf",
         "architecture": architecture,
+        "dtype": lora_dtype,
         "rank": rank,
         "alpha": float(rank),
         "lora_a_ne": [n_embd, rank],
         "lora_b_ne": [rank, n_vocab],
-        "foreign_rows": len(clean_ban_ids),
+        "foreign_rows": len(clean_ban_ids) if fpen > 0.0 else 0,
         "foreign_penalty": fpen,
         "en_prose_rows": len(clean_penalties),
         "probe_l2_norm": round(float(np.linalg.norm(a_ja)), 6),
         "output_bytes": out_lora.stat().st_size,
         "output_path": str(out_lora),
-        "file_sha256": sha,
+        "file_sha256": file_hasher.hexdigest(),
     }
 
 
+def _resolve_profile_alphas(
+    profile: Optional[str],
+    alpha_lower: Optional[float],
+    alpha_title: Optional[float],
+) -> Tuple[str, float, float]:
+    eff_profile = profile if profile is not None else "coding"
+    if eff_profile not in PROFILE_PRESETS:
+        raise ValueError(f"Unknown profile {eff_profile!r} (expected one of {sorted(PROFILE_PRESETS)})")
+    base_l, base_t = PROFILE_PRESETS[eff_profile]
+    eff_l = base_l if alpha_lower is None else float(alpha_lower)
+    eff_t = base_t if alpha_title is None else float(alpha_title)
+    return eff_profile, eff_l, eff_t
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Build conditional Japanese Q6_K head & llama.cpp Rank-1 LoRA for Qwen4.")
+    ap = argparse.ArgumentParser(
+        description="Build conditional Japanese LM heads (Strata standalone, full GGUF, & llama.cpp Rank-1 LoRA)."
+    )
     ap.add_argument("--gguf", required=True, type=Path, help="Source Qwen4 GGUF containing output.weight")
     ap.add_argument("--probe", required=True, type=Path, help="2048-d probe file (.npz, .json, or raw f32 .bin)")
     ap.add_argument("--vocab-source", type=Path, default=None, help="Optional vocab.json/tokenizer.json/GGUF")
-    ap.add_argument("--preset", choices=("ja-strict", "ja-zh-only"), default="ja-strict", help="Hard-ban preset (default: ja-strict)")
+    ap.add_argument(
+        "--preset",
+        choices=("ja-strict", "ja-zh-only", "ja-scripts-only", "ja-strict-plus-extra"),
+        default="ja-strict",
+        help="Hard-ban preset (default: ja-strict)",
+    )
+    ap.add_argument(
+        "--ban-file",
+        type=Path,
+        default=None,
+        help="Optional pre-generated logit_bias.json, logit_bias_pairs.json, or ban_ids.txt replacing preset hard-ban IDs",
+    )
+    ap.add_argument("--extra-zh-phrases", type=Path, default=None, help="Optional extra UTF-8 exact-token ban file")
     ap.add_argument("--keep-cyrillic", action="store_true", help="Do not hard-ban Cyrillic tokens")
     ap.add_argument("--keep-hangul", action="store_true", help="Do not hard-ban Hangul tokens")
-    ap.add_argument("--extract-cond-head-gguf", type=Path, default=None, help="Output 417 MB standalone Strata head GGUF")
-    ap.add_argument("--export-lora-gguf", type=Path, default=None, help="Output ~0.5 MiB llama.cpp Rank-1 LoRA GGUF (Experimental)")
-    ap.add_argument("--lora-arch", default=None, help="Override general.architecture in exported LoRA GGUF (default: source GGUF architecture)")
-    ap.add_argument("--alpha-lower", type=float, default=2.0, help="Conditional logit penalty on lowercase EN prose (default: 2.0)")
-    ap.add_argument("--alpha-title", type=float, default=0.8, help="Conditional logit penalty on TitleCase EN prose (default: 0.8)")
+    ap.add_argument("--keep-vietnamese", action="store_true", help="Do not hard-ban Vietnamese toned/horn vowel tokens")
+    ap.add_argument("--extract-cond-head-gguf", type=Path, default=None, help="Output standalone Strata head GGUF")
+    ap.add_argument(
+        "--out-full-gguf",
+        type=Path,
+        default=None,
+        help="Output conditionally patched full/shard GGUF (for llama.cpp / Ollama / LM Studio)",
+    )
+    ap.add_argument("--export-lora-gguf", type=Path, default=None, help="Output llama.cpp Rank-1 LoRA GGUF")
+    ap.add_argument(
+        "--lora-dtype",
+        choices=("f32", "f16"),
+        default="f32",
+        help="LoRA tensor dtype: f32 (default, ~0.96 MiB, 4-byte CUDA aligned) or f16 (~0.48 MiB)",
+    )
+    ap.add_argument(
+        "--lora-arch",
+        default=None,
+        help="Override general.architecture in exported LoRA GGUF (default: source GGUF architecture)",
+    )
+    ap.add_argument(
+        "--profile",
+        choices=tuple(sorted(PROFILE_PRESETS.keys())),
+        default=None,
+        help="Steering preset: coding (2.0/0.8, default) or novel (3.0/1.8). Explicit --alpha-* overrides profile.",
+    )
+    ap.add_argument("--alpha-lower", type=float, default=None, help="Conditional logit penalty on lowercase EN prose")
+    ap.add_argument("--alpha-title", type=float, default=None, help="Conditional logit penalty on TitleCase EN prose")
     ap.add_argument("--foreign-penalty", type=float, default=6.0, help="Conditional foreign penalty in LoRA mode (default: 6.0)")
+    ap.add_argument("--no-hash", action="store_true", help="Skip SHA-256 computation for maximum speed on full GGUFs")
+    ap.add_argument(
+        "--allow-nonsplit-name",
+        action="store_true",
+        help="Allow --out-full-gguf filename not matching -0000X-of-0000Y.gguf on split shards",
+    )
     args = ap.parse_args(argv)
 
-    if args.extract_cond_head_gguf is None and args.export_lora_gguf is None:
-        ap.error("Specify at least one of --extract-cond-head-gguf or --export-lora-gguf.")
+    if args.extract_cond_head_gguf is None and args.out_full_gguf is None and args.export_lora_gguf is None:
+        ap.error("Specify at least one of --extract-cond-head-gguf, --out-full-gguf, or --export-lora-gguf.")
+
+    if args.ban_file is not None and (
+        args.keep_cyrillic or args.keep_hangul or args.keep_vietnamese or args.extra_zh_phrases is not None
+    ):
+        ap.error("--ban-file cannot be combined with --keep-cyrillic/--keep-hangul/--keep-vietnamese/--extra-zh-phrases.")
+
+    eff_profile, eff_alpha_lower, eff_alpha_title = _resolve_profile_alphas(
+        args.profile, args.alpha_lower, args.alpha_title
+    )
     for name, val in (
-        ("--alpha-lower", args.alpha_lower),
-        ("--alpha-title", args.alpha_title),
+        ("--alpha-lower", eff_alpha_lower),
+        ("--alpha-title", eff_alpha_title),
         ("--foreign-penalty", args.foreign_penalty),
     ):
         if not math.isfinite(val) or val < 0.0:
@@ -556,20 +931,37 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     resolved_vsrc = gbl.resolve_vocab_source_path(args.vocab_source) if args.vocab_source is not None else None
     plh._assert_distinct_paths(
-        [args.gguf, args.probe, args.vocab_source, resolved_vsrc],
-        [args.extract_cond_head_gguf, args.export_lora_gguf],
+        [args.gguf, args.probe, args.vocab_source, resolved_vsrc, args.ban_file, args.extra_zh_phrases],
+        [args.extract_cond_head_gguf, args.out_full_gguf, args.export_lora_gguf],
     )
 
     info = plh.inspect_gguf_tensor(args.gguf)
     ne0 = int(info["ne0"])
     n_vocab = int(info["ne1"])
+    type_name = str(info["type_name"])
+
+    # Preflight baked output requirements BEFORE loading/writing anything
+    if args.extract_cond_head_gguf is not None or args.out_full_gguf is not None:
+        _assert_supported_cond_type(type_name)
+    if args.out_full_gguf is not None:
+        plh._validate_split_output_path(
+            args.gguf, args.out_full_gguf, info, allow_nonsplit_name=args.allow_nonsplit_name
+        )
+
     a_ja = load_probe_vector(args.probe)
     if a_ja.shape != (ne0,):
         raise ValueError(f"Probe dim mismatch: a_ja has {a_ja.shape}, expected ({ne0},)")
 
-    # Load vocabulary once (including explicit leading/middle special_ids) and reuse for hard-ban & EN prose
+    # Load vocabulary once (required for both special-token protection and conditional EN classification)
     vsrc = resolved_vsrc if resolved_vsrc is not None else args.gguf
-    entries, hint, explicit_special = gbl.load_vocab_with_specials(vsrc)
+    try:
+        entries, hint, explicit_special = gbl.load_vocab_with_specials(vsrc)
+    except ValueError as exc:
+        raise ValueError(
+            f"{exc}. If this GGUF shard does not embed tokenizer metadata, pass "
+            f"--vocab-source <shard_with_tokenizer|vocab.json|tokenizer.json>."
+        ) from exc
+
     max_tid = max((tid for tid, _, _ in entries), default=-1)
     if not entries or len(entries) > n_vocab or max_tid >= n_vocab or len(entries) < hint:
         raise ValueError(
@@ -598,42 +990,75 @@ def main(argv: Optional[List[str]] = None) -> int:
                     f"External --vocab-source {args.vocab_source} disagrees with tokenizer embedded in {args.gguf} "
                     f"at token ID {tid}: {t1!r} != {t2!r}"
                 )
-    cats: Set[str] = {"non_jis_han", "jis2_simplified_variants", "zh_exact_phrases"}
-    if args.preset != "ja-zh-only":
-        if not args.keep_cyrillic:
-            cats.add("cyrillic")
-        if not args.keep_hangul:
-            cats.add("hangul")
-    plan = gbl.build_ban_plan(
-        entries,
-        special_start=hint,
-        special_ids=explicit_special,
-        categories=cats,
-        zh_exact_phrases=set(gbl.STRICT_SAFE_ZH_EXACT_TOKENS),
-        soft_en_prose=False,
-        protect_tech_code=False,
-    )
-    hard_ban_ids = [tid for tid in plan["banned_ids"] if 0 <= tid < hint and tid not in explicit_special]  # type: ignore[union-attr]
+
+    ban_source_meta: Dict[str, object] = {}
+    if args.ban_file is not None:
+        raw_ban_ids, ignored_soft = plh.load_hard_ban_ids_from_file(args.ban_file, n_vocab=n_vocab)
+        hard_ban_ids = [tid for tid in sorted(set(raw_ban_ids)) if 0 <= tid < hint and tid not in explicit_special]
+        if not hard_ban_ids:
+            raise ValueError(f"ban_file {args.ban_file} produced 0 effective non-special hard-ban token IDs")
+        ban_source_meta = {
+            "source": "ban_file",
+            "ban_file": str(args.ban_file),
+            "ignored_soft_bias_count": ignored_soft,
+            "skipped_special_guard": len(set(raw_ban_ids)) - len(hard_ban_ids),
+        }
+    else:
+        cats = gbl.resolve_ban_categories(
+            args.preset,
+            keep_cyrillic=args.keep_cyrillic,
+            keep_hangul=args.keep_hangul,
+            keep_vietnamese=args.keep_vietnamese,
+        )
+        zh_phrases: Set[str] = set()
+        if "zh_exact_phrases" in cats:
+            zh_phrases.update(gbl.STRICT_SAFE_ZH_EXACT_TOKENS)
+        if args.extra_zh_phrases is not None:
+            cats.add("zh_exact_phrases")
+            for line in args.extra_zh_phrases.read_text(encoding="utf-8-sig").splitlines():
+                s = line.strip()
+                if s and not s.startswith("#"):
+                    zh_phrases.add(s)
+        plan = gbl.build_ban_plan(
+            entries,
+            special_start=hint,
+            special_ids=explicit_special,
+            categories=cats,
+            zh_exact_phrases=zh_phrases,
+            soft_en_prose=False,
+            protect_tech_code=False,
+        )
+        hard_ban_ids = [tid for tid in plan["banned_ids"] if 0 <= tid < hint and tid not in explicit_special]  # type: ignore[union-attr]
+        ban_source_meta = {
+            "source": "preset",
+            "preset": args.preset,
+            "counts_by_category": plan["counts_by_category"],
+        }
 
     en_penalties, en_counts = build_conditional_en_penalties(
         entries,
         hard_ban_set=set(hard_ban_ids),
         special_start=hint,
         special_ids=explicit_special,
-        alpha_lower=args.alpha_lower,
-        alpha_title=args.alpha_title,
+        alpha_lower=eff_alpha_lower,
+        alpha_title=eff_alpha_title,
     )
 
+    compute_hash = not args.no_hash
+    preset_label = f"ja-cond-{eff_profile}-a{eff_alpha_lower:.2g}-t{eff_alpha_title:.2g}"
     out_summary: Dict[str, object] = {
         "ok": True,
-        "preset": args.preset,
-        "alpha_lower": args.alpha_lower,
-        "alpha_title": args.alpha_title,
+        "preset": args.preset if args.ban_file is None else args.ban_file.stem,
+        "ban_resolution": ban_source_meta,
+        "profile": eff_profile,
+        "alpha_lower": eff_alpha_lower,
+        "alpha_title": eff_alpha_title,
         "probe_l2_norm": round(float(np.linalg.norm(a_ja)), 6),
         "hard_ban_count": len(hard_ban_ids),
         "en_conditional_counts": en_counts,
         "en_conditional_total": len(en_penalties),
     }
+
     if args.extract_cond_head_gguf is not None:
         out_summary["cond_head"] = build_baked_cond_head_gguf(
             args.gguf,
@@ -641,7 +1066,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             a_ja,
             hard_ban_ids,
             en_penalties,
-            preset_label=f"ja-cond-a{args.alpha_lower:.1f}",
+            preset_label=preset_label,
+            alpha_lower=eff_alpha_lower,
+            alpha_title=eff_alpha_title,
+            compute_hash=compute_hash,
+        )
+    if args.out_full_gguf is not None:
+        out_summary["full_gguf"] = patch_full_cond_gguf(
+            args.gguf,
+            args.out_full_gguf,
+            a_ja,
+            hard_ban_ids,
+            en_penalties,
+            compute_hash=compute_hash,
+            allow_nonsplit_name=args.allow_nonsplit_name,
         )
     if args.export_lora_gguf is not None:
         lora_arch = args.lora_arch if args.lora_arch else str(info["architecture"])
@@ -654,6 +1092,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             architecture=lora_arch,
             foreign_penalty=args.foreign_penalty,
             expected_embd=ne0,
+            lora_dtype=args.lora_dtype,
+            alpha_lower=eff_alpha_lower,
+            alpha_title=eff_alpha_title,
+            profile_label=eff_profile,
         )
 
     print(json.dumps(out_summary, ensure_ascii=False, indent=2))

@@ -2,7 +2,7 @@
 
 [日本語版 README はこちら (README.ja.md)](README.ja.md) · **[Pre-built Artifacts on Hugging Face (`executionakata/Qwen4-35B-A3B-ja-kit`)](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)**
 
-Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage **and** reduce unnatural English-prose code-switching in Japanese outputs for **Qwen4-35B-A3B** (and compatible Qwen-family tokenizers) **without fine-tuning base model weights**. Supports **Strata** (verified end-to-end), **llama.cpp / Ollama / LM Studio** (full-GGUF row-zeroing & experimental Rank-1 LoRA), and **vLLM / OpenAI-compatible servers** (runtime `logit_bias`).
+Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage **and** reduce unnatural English-prose code-switching in Japanese outputs for **Qwen4-35B-A3B** (and compatible Qwen-family tokenizers) **without fine-tuning base model weights**. Supports **Strata** (verified end-to-end), **`llama.cpp`** (live-verified Rank-1 F32 LoRA & `--out-full-gguf` conditional patching), **Ollama / LM Studio** (full-GGUF patching), and **vLLM / OpenAI-compatible servers** (runtime `logit_bias`).
 
 ## Why This Exists
 
@@ -13,20 +13,24 @@ When running `Qwen/Qwen4-35B-A3B` in Japanese — especially inside coding agent
 - **Stray Cyrillic / Hangul tokens** (`автор`, `루프`, `허용`, `차단`, `리턴`)
 - **Unnatural English prose code-switching** inside Japanese answers & creative writing (including English rebound slips after blocking Chinese)
 
-### Three Base-Weight-Preserving Suppression Paths (v0.4.0)
+### Three Base-Weight-Preserving Suppression Paths (v0.4.1)
 
-1. **Conditional `output.weight` Editing ($\Delta W_{\text{out}} = b_{\text{en}} \, a_{\text{ja}}^T$, `head/build_conditional_head.py`) — *Recommended for Strata***:
+1. **Conditional `output.weight` Editing ($\Delta W_{\text{out}} = b_{\text{en}} \, a_{\text{ja}}^T$, `head/build_conditional_head.py`) — *Recommended for Strata & `llama.cpp`***:
    - Uses a compact 2048-d L2 Ridge probe (`head/probe_ja_v1.bin`, `8,192 B` / `8 KiB`) fit with 5-fold grouped cross-validation on 24 self-authored Apache-2.0 sequences (`5,763` labeled tokens, `head/calibration_ja_cond_v1.json`) over Qwen4's `gr_read(R)` `lm_head` input (without CVEC during training):
      - **OOF AUROC**: `0.99736` overall; **`0.99915`** for Japanese final answers vs English `<think>`.
      - **Mean probe activations ($a_{\text{ja}} \cdot h$)**: `ja_final_ans = +1.000`, `en_think = +0.010`, `english_code = -0.018`, `zh_ko_control = +0.057`, `code_in_ja = +0.122`. *(Note: because the inner product is linear, negative $a_{\text{ja}} \cdot h$ mildly boosts damped English rows; non-zero activations produce small residual shifts — e.g. in baked `cond_a20`, `code_in_ja` applies `0.122 × -2.0 ≈ -0.244` logits on lowercase EN prose while foreign rows are always hard-zeroed; in Rank-1 LoRA, `zh_ko_control` applies `0.057 × -6.0 ≈ -0.342` logits on foreign rows.)*
-   - **Strata Standalone Head (`--native-head-gguf`, `417,180,896 B` / `397.85 MiB` `output-head-ja-cond-a20-q6_k.gguf`)**:
-     - Partition of all `248,320` vocabulary rows: **`50,798` hard-zeroed `ja-strict` rows** + **`92,234` conditionally damped English-prose rows** (`69,050` lowercase `α=2.0`, `23,055` TitleCase `α=0.8`, `129` ALLCAPS prose denylist `α=2.0`) + **`105,288` bit-identical untouched rows** (which *include* `6,179` explicitly protected allowlist/mixed-case/acronym tokens plus all Japanese, `snake_case`, `.py`/`.md`/`.com`, CLI flags, digits, punctuation, incomplete UTF-8, and special tokens).
+   - **Strata Standalone Heads (`--native-head-gguf`, `417,180,992 B` / `397.85 MiB`) — Two Calibrated Profiles**:
+     - **`--profile coding` (`output-head-ja-cond-a20-q6_k.gguf`, `α_lower=2.0, α_title=0.8`)** — best for coding/agents (`code` Top-1 `99.30%` / KL `0.00097`).
+     - **`--profile novel` (`output-head-ja-cond-novel-q6_k.gguf`, `α_lower=3.0, α_title=1.8`)** — Pareto-optimal for Japanese creative prose (cuts `ja_novel` TitleCase EN/1k by `-55%` vs `cond_a20`; `-5.10%` `ja_novel` PPL with CVEC).
+     - Partition of all `248,320` vocabulary rows: **`53,214` hard-zeroed `ja-strict` rows** (adding `2,389` Vietnamese toned/horn vowel tokens + `27` BPE-collision-free multi-char Chinese tokens while protecting `埴輪 挂甲の武人`, `革新的`, `暗渠道`, `最新的中実績`) + **`92,210` conditionally damped English-prose rows** (`69,050` lowercase, `23,031` TitleCase, `129` ALLCAPS denylist) + **`102,896` bit-identical untouched rows** (which *include* `6,203` explicitly protected allowlist/curated brand/mixed-case/acronym tokens plus all Japanese, `snake_case`, `.py`/`.md`/`.com`, CLI flags, digits, punctuation, incomplete UTF-8, and special tokens).
      - **Zero inference-time compute overhead, zero Strata source patches required**, shared identically across Unsloth `UD-IQ4_XS` / `UD-Q4_K_S` / `UD-Q4_K_XL` (verified bit-identical source `output.weight` SHA-256 `3aca187e11ae144e062f7de1a8873b18e18b39c28a31427256e4f8aeafaccdb1`).
-   - **`llama.cpp` Rank-1 F16 LoRA (`--lora`, `501,216 B` / `0.48 MiB` `qwen4-ja-cond-lora.gguf`) — *Experimental***:
-     - Single Rank-1 LoRA (`rank=1, alpha=1.0`, `output.weight.lora_a [2048, 1]`, `output.weight.lora_b [1, 248320]`) applying conditional foreign-script (`-6.0`) and English-prose (`-2.0 / -0.8`) penalties proportional to $a_{\text{ja}} \cdot h$.
-     - **Status**: GGUF structure and FP32-reconstructed $\Delta z$ from saved FP16 payloads are verified by unit tests (and upstream `llama.cpp v1.1.1` routes `output.weight` through `build_lora_mm` in `src/models/qwen4exp.cpp`), **but live `llama-server` loading and logit deltas have not yet been empirically tested on real hardware**. Also note that during English `<think>` ($a_{\text{ja}} \cdot h \approx 0.01$), a `-6.0` conditional penalty applies only `~ -0.06` logits; for hard suppression inside `<think>` as well, use Mode 2 below.
-2. **Pure Exact `output.weight` Row-Zeroing (`head/patch_lm_head_ja.py`) — *Zero Dependencies, Recommended for `llama.cpp` / Ollama / LM Studio***:
-   - Strictly zeroes (`0x00` → exact weight `0.0` → exact dot-product logit `0.0`) ONLY the `50,798` `ja-strict` rows (or `25,411` `ja-zh-only` Chinese-only rows keeping Hangul & Cyrillic), protecting 2010 revised Joyo Kanji (`剝`, `頰`, `塡`, `𠮟`) and common Japanese non-CP932 kanji (`麴`, `鷗`, `驒`, `彅`, `𠮷`, `醬`, `麵`) plus legitimate Japanese terms (`痛点`, `想到`, `知道`). Leaves all unbanned logits **100% bit-identical (`max |Δz| = 0.0`)** with zero inference overhead.
+   - **Full/Shard GGUF Conditional Patching (`--out-full-gguf`, supports `Q6_K`/`Q8_0`/`F32`/`F16`/`BF16`) — *Verified on `llama.cpp 1.1.0-dev`***:
+     - Stream-copies any Unsloth shard verbatim while applying the exact same conditional `output.weight` editing (`24.2s` for a 22 GB shard, `0` banned tokens in Top-64 on live `llama-server`, zero inference overhead, hard `<think>` suppression).
+   - **`llama.cpp` Rank-1 F32 LoRA (`--lora`, `1,002,048 B` / `0.96 MiB` `qwen4-ja-cond-lora.gguf` & `qwen4-ja-cond-novel-lora.gguf`) — *Verified on `llama.cpp 1.1.0-dev`***:
+     - Rank-1 F32 LoRA (`rank=1, alpha=1.0`, 4-byte CUDA-aligned rows, `output.weight.lora_a [2048, 1]`, `output.weight.lora_b [1, 248320]`) live-verified on `llama-server 1.1.0-dev` (`commit 59b7165`) via anchor-relative log-odds deltas across `scale = 0.0 -> 0.5 -> 1.0 -> 0.0`: exact `0.0000` shift on untouched JA tokens, exact `-1.5637` (`lower`), `-0.6255` (`title`), `-4.6910` (`foreign`) at $a_{\text{ja}} \cdot h = 0.7818$, exact `2.000x` half-scale linearity, exact `0.000000` reset, and `+0.0894` on pure English code.
+     - **Important**: Use LoRA (`foreign_penalty=6.0`) on **unpatched** base GGUFs only (do NOT stack on a row-zeroed `head_zero` GGUF unless passing `--foreign-penalty 0`). During English `<think>` ($a_{\text{ja}} \cdot h \approx 0.01$), LoRA shifts foreign tokens by only `~ -0.06` logits; for hard suppression inside `<think>` on `llama.cpp`, use `--out-full-gguf` or Mode 2 below.
+2. **Pure Exact `output.weight` Row-Zeroing (`head/patch_lm_head_ja.py`) — *Zero Dependencies***:
+   - Strictly zeroes (`0x00` → exact weight `0.0` → exact dot-product logit `0.0`) ONLY the `53,214` `ja-strict` rows (or `25,438` `ja-zh-only` Chinese-only rows keeping Hangul, Cyrillic & Vietnamese), protecting 2010 revised Joyo Kanji (`剝`, `頰`, `塡`, `𠮟`) and common Japanese non-CP932 kanji (`麴`, `鷗`, `驒`, `彅`, `𠮷`, `醬`, `麵`) plus legitimate Japanese terms (`痛点`, `想到`, `知道`). Leaves all unbanned logits **100% bit-identical (`max |Δz| = 0.0`)** with zero inference overhead.
 3. **Runtime `logit_bias` (`ban/generate_ban_list.py`) + Strata Gram-Schmidt Control Vector (`cvec/qwen4_ja_project_gs.gguf`)**:
    - Ideal for strongest English prose suppression in pure Japanese creative writing (`ja-novel -5.0`), vLLM / OpenAI-compatible servers, or per-request toggling (`"logit_bias": {}`).
 
@@ -35,8 +39,8 @@ When running `Qwen/Qwen4-35B-A3B` in Japanese — especially inside coding agent
 | Backend | Pure Zeroed Head (`patch_lm_head_ja.py`) | Conditional Baked Head (`build_conditional_head.py`) | Rank-1 Conditional LoRA (`qwen4-ja-cond-lora.gguf`) | Strata Projective CVEC (`qwen4_ja_project_gs.gguf`) | Runtime `logit_bias.json` (`generate_ban_list.py`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | **Strata (`v0.2.26+`)** | Verified (`--native-head-gguf`) | **Verified (`--native-head-gguf`, Recommended)** | N/A (use baked head) | **Verified (`--cvec-mode project` ONLY)** | Verified (optional patch) |
-| **`llama.cpp` (`llama-server`)** | Supported (`--out` / `--in-place` on full GGUF) | Format-compatible (requires full GGUF integration) | **Experimental** (format/math tested; live load unverified) | **DO NOT USE** *(additive mode amplifies drift!)* | Supported (small lists / server API) |
-| **Ollama / LM Studio** | Supported (`--out` / `--in-place` on full GGUF) | N/A | N/A | **DO NOT USE** | Client-dependent |
+| **`llama.cpp` (`llama-server 1.1.0+`)** | Verified (`--out` / `--in-place`) | **Verified (`--out-full-gguf`, Recommended)** | **Verified (`--lora`, F32 `0.96 MiB`)** | **DO NOT USE** *(additive mode amplifies drift!)* | Supported (small lists / server API) |
+| **Ollama / LM Studio** | Supported (`--out` / `--in-place`) | Supported (`--out-full-gguf`) | N/A | **DO NOT USE** | Client-dependent |
 | **vLLM / OpenAI API** | N/A | N/A | N/A | N/A | Supported (check server max `logit_bias` count) |
 
 > [!WARNING]
@@ -82,37 +86,43 @@ cd Qwen4-35B-A3B-ja-kit
 Download pre-built `strata/output-head-ja-cond-a20-q6_k.gguf` from **[Hugging Face](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)**, or build locally (requires `numpy`):
 
 ```bash
+# Coding / general profile (2.0 / 0.8):
 python head/build_conditional_head.py \
   --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
   --probe head/probe_ja_v1.bin \
-  --alpha-lower 2.0 --alpha-title 0.8 \
+  --profile coding \
   --extract-cond-head-gguf ./output-head-ja-cond-a20-q6_k.gguf \
   --export-lora-gguf ./qwen4-ja-cond-lora.gguf
+
+# Japanese creative-writing profile (3.0 / 1.8):
+python head/build_conditional_head.py \
+  --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
+  --probe head/probe_ja_v1.bin \
+  --profile novel \
+  --extract-cond-head-gguf ./output-head-ja-cond-novel-q6_k.gguf \
+  --export-lora-gguf ./qwen4-ja-cond-novel-lora.gguf
 ```
 
-Pass `--native-head-gguf /path/to/output-head-ja-cond-a20-q6_k.gguf` **after** `--native` in your Strata config (see `configs/strata_native_head_example.json`).
-- **For coding / OpenCode agents (lowest KL on code/English)**: run `output-head-ja-cond-a20-q6_k.gguf` **solo** (omit `--control-vector-scaled`).
-- **For Japanese creative writing (lowest `ja_novel` PPL)**: pair with Strata's `--cvec-mode project` using `cvec/qwen4_ja_project_gs.gguf:0.8` (`L34..38`).
+Pass `--native-head-gguf /path/to/output-head-ja-cond-a20-q6_k.gguf` (or `output-head-ja-cond-novel-q6_k.gguf`) **after** `--native` in your Strata config (see `configs/strata_native_head_example.json`).
+- **For coding / OpenCode agents (lowest KL on code/English)**: run `output-head-ja-cond-a20-q6_k.gguf` **solo** with `loop_passes=1` (omit `--control-vector-scaled`).
+- **For Japanese creative writing (lowest `ja_novel` PPL `-5.10%` & lowest TitleCase EN slips)**: pair `output-head-ja-cond-novel-q6_k.gguf` with Strata's `--cvec-mode project` using `cvec/qwen4_ja_project_gs.gguf:0.8` (`L34..38`, `loop_passes=1`).
 
-### Option B (`llama.cpp` / Ollama / LM Studio): Direct GGUF Row-Zeroing or Experimental Rank-1 LoRA
+### Option B (`llama.cpp` / Ollama / LM Studio): Full-GGUF Conditional Patching or Verified Rank-1 F32 LoRA
 
 ```bash
-# Recommended for llama.cpp / Ollama / LM Studio (zero dependencies, bit-identical unbanned logits):
-# In Unsloth's 2-shard Qwen4-35B-A3B GGUFs, `00001-of-00002.gguf` contains BOTH `output.weight` and
-# `tokenizer.ggml.tokens` (while `00002-of-00002.gguf` holds only `per_layer_token_embd.weight`).
-# Write the patched shard into a separate directory keeping identical shard filenames:
+# Recommended for llama.cpp / Ollama / LM Studio (hard <think> suppression + conditional EN damping):
+# Supports Q6_K / Q8_0 / F32 / F16 / BF16. Write into a separate directory keeping identical shard filenames:
 mkdir -p ./patched_model
-python head/patch_lm_head_ja.py \
+python head/build_conditional_head.py \
   --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
-  --preset ja-strict \
-  --out ./patched_model/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf
-# (Then copy or symlink 00002-of-00002.gguf into ./patched_model/ and load ./patched_model/...-00001-of-00002.gguf.
-#  For custom splits where `output.weight` and tokenizer are in different shards, pass `--vocab-source <shard_with_tokenizer>`.
-#  Use --preset ja-zh-only for 25,411 Chinese-only rows keeping Hangul & Cyrillic.)
+  --probe head/probe_ja_v1.bin \
+  --profile coding \
+  --out-full-gguf ./patched_model/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf
+# (Then copy or hardlink 00002-of-00002.gguf into ./patched_model/ and load ./patched_model/...-00001-of-00002.gguf.
+#  For pure zero-dependency row-zeroing without EN damping, use head/patch_lm_head_ja.py --out instead.
+#  Use --preset ja-zh-only for 25,438 Chinese-only rows keeping Hangul/Cyrillic/Vietnamese, or --keep-vietnamese.)
 
-# Experimental (llama-server): 0.48 MiB Rank-1 Conditional LoRA (DO NOT combine with project_gs CVEC!)
-# Format & FP16 math are unit-tested; live llama-server load has NOT yet been empirically verified.
-# If your llama.cpp build expects a different `general.architecture`, rebuild with `--lora-arch <arch>`.
+# Verified (llama-server 1.1.0+): 0.96 MiB Rank-1 F32 Conditional LoRA (on UNPATCHED base GGUF only; DO NOT combine with project_gs CVEC!)
 llama-server \
   -m /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
   --lora /path/to/qwen4-ja-cond-lora.gguf \
@@ -136,7 +146,7 @@ python ban/generate_ban_list.py \
 ### Run Unit Tests
 
 ```bash
-python -m unittest discover -s tests -v   # 19/19 PASS (requires numpy for test_conditional_head.py)
+python -m unittest discover -s tests -v   # 24/24 PASS (requires numpy for test_conditional_head.py)
 ```
 
 ## Measured Benchmark Results
@@ -150,8 +160,10 @@ Measured using Strata's `terminal/tools/quant_quality.py` across 6 segments (`99
 | `UD-Q4_K_XL` (`no_ja`) `[REF]` | `100.00%` / `0.00000` | `100.00%` / `0.00000` / `5.538` | `100.00%` / `0.00000` | `37.734` | `1,344` | `2.54` |
 | `v0.3.0 head_zero` | `100.00%` / `0.00000` | `100.00%` / `0.00000` / `5.538` | `100.00%` / `0.00021` | `37.294` (`-1.17%`) | **`0`** | `2.58` |
 | `v0.3.0 head_zero + CVEC` | `98.70%` / `0.00419` | `91.89%` / `0.02788` / `5.866` | `94.39%` / `0.05020` | `37.006` (`-1.93%`) | **`0`** | `2.65` |
-| **`v0.4.0 cond_a20` (solo, coding recommended)** | **`99.30%` / `0.00097`** | **`97.80%` / `0.00150` / `5.534`** | **`99.50%` / `0.00065`** | **`36.273` (`-3.87%`)** | **`0`** | **`1.11` (`-56.3%`)** |
-| **`v0.4.0 cond_a20 + CVEC` (prose recommended)** | `98.50%` / `0.00467` | `92.19%` / `0.03029` / `5.882` | `94.49%` / `0.05114` | **`35.993` (`-4.61%`)** | **`0`** | **`1.16` (`-54.3%`)** |
+| **`v0.4.1 cond_a20` (`coding`: `2.0/0.8`, solo)** | **`99.30%` / `0.00097`** | **`97.80%` / `0.00150` / `5.534`** | **`99.50%` / `0.00065`** | **`36.249` (`-3.94%`)** | **`0`** | **`1.11` (`-56.3%`, Title `0.11`)** |
+| `v0.4.1 cond_a20 + CVEC` | `98.50%` / `0.00467` | `92.19%` / `0.03029` / `5.882` | `94.49%` / `0.05114` | `35.970` (`-4.67%`) | **`0`** | `1.16` (`-54.3%`, Title `0.10`) |
+| **`v0.4.1 cond_novel` (`novel`: `3.0/1.8`, solo)** | `99.20%` / `0.00225` | `97.50%` / `0.00261` / `5.559` | **`99.50%` / `0.00108`** | **`36.084` (`-4.37%`)** | **`0`** | **`1.02` (`-59.8%`, Title `0.05`)** |
+| **`v0.4.1 cond_novel + CVEC` (prose recommended)** | `98.50%` / `0.00530` | `91.59%` / `0.03277` / `5.922` | `94.59%` / `0.05191` | **`35.809` (`-5.10%`)** | **`0`** | **`1.10` (`-56.7%`, Title `0.06`)** |
 
 ### 2. Public Japanese Benchmark Subsets (`UD-Q4_K_XL` + `Q8_0 PLE`, NO Runtime `logit_bias`)
 

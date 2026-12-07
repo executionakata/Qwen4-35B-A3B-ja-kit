@@ -43,6 +43,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -228,6 +229,8 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
         alignment = GGUF_DEFAULT_ALIGNMENT
         architecture: Optional[str] = None
         has_tokenizer_tokens = False
+        split_count: Optional[int] = None
+        split_no: Optional[int] = None
 
         for _ in range(n_kv):
             key = _read_str(f)
@@ -240,6 +243,13 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
                     raise ValueError(f"Invalid general.alignment={alignment} (must be positive power of 2)")
             elif key == "general.architecture" and vtype == GGUF_TYPE_STRING:
                 architecture = _read_str(f)
+            elif key in ("split.count", "split.no") and vtype in (2, 3, 4, 5):
+                fmt = {2: "<H", 3: "<h", 4: "<I", 5: "<i"}[vtype]
+                val = int(struct.unpack(fmt, _read_exact(f, struct.calcsize(fmt)))[0])
+                if key == "split.count":
+                    split_count = val
+                else:
+                    split_no = val
             else:
                 if key == "tokenizer.ggml.tokens":
                     has_tokenizer_tokens = True
@@ -270,9 +280,19 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
             raise EOFError(f"GGUF data_start={data_start} exceeds file_size={file_size}")
 
     if found is None:
-        raise KeyError(f"Tensor '{tensor_name}' not found in {gguf_path}")
+        hint_msg = ""
+        if split_count is not None and split_count > 1:
+            hint_msg = (
+                f" (this is split shard {(split_no or 0) + 1} of {split_count}; "
+                f"check sibling -0000X-of-{split_count:05d}.gguf shards for '{tensor_name}')"
+            )
+        raise KeyError(f"Tensor '{tensor_name}' not found in {gguf_path}{hint_msg}")
 
     name, dims, ttype, offset = found
+    if offset % alignment != 0:
+        raise ValueError(
+            f"Tensor '{name}' offset={offset} is not aligned to general.alignment={alignment} in {gguf_path}"
+        )
     if len(dims) != 2:
         raise ValueError(f"Expected 2D tensor for '{name}', got shape {dims}")
     if ttype not in GGML_ZERO_SAFE_TYPES:
@@ -330,7 +350,10 @@ def inspect_gguf_tensor(gguf_path: Path, tensor_name: str = "output.weight") -> 
         "gguf_version": version,
         "alignment": alignment,
         "architecture": architecture or "qwen4",
+        "has_architecture": architecture is not None,
         "has_tokenizer_tokens": has_tokenizer_tokens,
+        "split_count": split_count,
+        "split_no": split_no,
         "tensor_name": name,
         "ne0": ne0,
         "ne1": ne1,
@@ -426,6 +449,7 @@ def resolve_ban_ids(
     protect_jis2004: bool = False,
     keep_cyrillic: bool = False,
     keep_hangul: bool = False,
+    keep_vietnamese: bool = False,
 ) -> Tuple[List[int], Dict[str, object]]:
     """Compute or load the exact sorted list of token IDs to zero in `output.weight`."""
     default_special = 248044 if n_vocab == 248320 else n_vocab
@@ -441,14 +465,33 @@ def resolve_ban_ids(
         # Always collect explicit special IDs from --vocab-source and/or embedded GGUF tokenizer
         # so leading/middle special tokens are protected even when using --ban-file!
         hint_from_tok: Optional[int] = None
+        vs_entries: Optional[List[Tuple[int, str, object]]] = None
         if vocab_source is not None:
-            _e, hint_from_tok, vs_specials = gbl.load_vocab_with_specials(vocab_source)
+            vs_entries, hint_from_tok, vs_specials = gbl.load_vocab_with_specials(vocab_source)
             explicit_special.update(vs_specials)
         if has_embedded_tok:
-            _ge, g_hint, g_specials = gbl.load_vocab_with_specials(gguf_path)
+            g_entries, g_hint, g_specials = gbl.load_vocab_with_specials(gguf_path)
             explicit_special.update(g_specials)
             if hint_from_tok is None:
                 hint_from_tok = g_hint
+            if (
+                vs_entries is not None
+                and vocab_source is not None
+                and not _paths_collide(gbl.resolve_vocab_source_path(vocab_source), gguf_path)
+            ):
+                check_limit = special_start if special_start is not None else (hint_from_tok if hint_from_tok is not None else default_special)
+                u2b = gbl.unicode_to_bytes_map()
+                g_map = {tid: (tok, mode) for tid, tok, mode in g_entries}
+                for tid, tok, mode in vs_entries:
+                    if tid >= check_limit or tid in explicit_special or tid not in g_map:
+                        continue
+                    t1, _ = gbl.decode_token_text(tok, mode, u2b)
+                    t2, _ = gbl.decode_token_text(g_map[tid][0], g_map[tid][1], u2b)
+                    if t1 != t2:
+                        raise ValueError(
+                            f"External --vocab-source {vocab_source} disagrees with tokenizer embedded in {gguf_path} "
+                            f"at token ID {tid}: {t1!r} != {t2!r}"
+                        )
         eff_special = (
             special_start
             if special_start is not None
@@ -500,18 +543,15 @@ def resolve_ban_ids(
         # Note: Hugging Face vocab.json / tokenizer.json often contain only base BPE + added tokens
         # (e.g. 248,044..248,077) while output.weight is padded to ne1=248,320; trailing rows >= eff_special
         # are always protected special/PAD rows and never zeroed.
-        cats: Set[str] = {"non_jis_han"}
-        if preset != "ja-zh-only":
-            if not keep_cyrillic:
-                cats.add("cyrillic")
-            if not keep_hangul:
-                cats.add("hangul")
+        cats = gbl.resolve_ban_categories(
+            preset,
+            keep_cyrillic=keep_cyrillic,
+            keep_hangul=keep_hangul,
+            keep_vietnamese=keep_vietnamese,
+        )
         zh_phrases: Set[str] = set()
-        if preset in ("ja-zh-only", "ja-strict", "ja-strict-plus-extra"):
-            cats.update({"jis2_simplified_variants", "zh_exact_phrases"})
+        if "zh_exact_phrases" in cats:
             zh_phrases.update(gbl.STRICT_SAFE_ZH_EXACT_TOKENS)
-        if preset == "ja-strict-plus-extra":
-            cats.update({"arabic", "thai", "devanagari"})
         if extra_zh_phrases is not None:
             cats.add("zh_exact_phrases")
             for line in extra_zh_phrases.read_text(encoding="utf-8-sig").splitlines():
@@ -575,7 +615,13 @@ def _read_raw_kv_entries(
     src_gguf: Path,
     *,
     skip_prefixes: Tuple[str, ...] = ("tokenizer.", "split."),
-    skip_keys: Tuple[str, ...] = ("general.alignment", "qwen4_ja_kit.preset", "qwen4_ja_kit.rows_zeroed"),
+    skip_keys: Tuple[str, ...] = (
+        "general.alignment",
+        "qwen4_ja_kit.preset",
+        "qwen4_ja_kit.rows_zeroed",
+        "qwen4_ja_kit.alpha_lower",
+        "qwen4_ja_kit.alpha_title",
+    ),
 ) -> List[bytes]:
     """Copy non-tokenizer, non-split raw KV entries verbatim from `src_gguf` so Strata engine checks
     (e.g. `qwen4exp.block_count`, `general.architecture`) succeed on standalone head GGUFs."""
@@ -611,6 +657,7 @@ def build_standalone_head_header(
     preset_label: str,
     rows_zeroed: int,
     inherited_kvs: Optional[List[bytes]] = None,
+    extra_kvs: Optional[List[bytes]] = None,
     alignment: int = GGUF_DEFAULT_ALIGNMENT,
 ) -> bytes:
     """Build a valid GGUF v3 1-tensor header containing only `output.weight`."""
@@ -633,12 +680,69 @@ def build_standalone_head_header(
             _kv_str("qwen4_ja_kit.preset", preset_label),
             _kv_u32("qwen4_ja_kit.rows_zeroed", rows_zeroed),
         ]
+    if extra_kvs:
+        kvs.extend(extra_kvs)
     head = b"GGUF" + struct.pack("<IQQ", 3, 1, len(kvs)) + b"".join(kvs)
     head += _gguf_str(tensor_name) + struct.pack("<I", 2) + struct.pack("<QQ", ne0, ne1)
     head += struct.pack("<I", ttype) + struct.pack("<Q", 0)
     pad = (-len(head)) % alignment
     head += b"\x00" * pad
     return head
+
+
+_SPLIT_SHARD_RE = re.compile(r"^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$", re.IGNORECASE)
+
+
+def _validate_split_output_path(
+    src_gguf: Path,
+    out_gguf: Path,
+    info: Dict[str, object],
+    *,
+    allow_nonsplit_name: bool = False,
+) -> None:
+    """Validate split-GGUF output filename and protect companion shards from accidental overwrite."""
+    split_count = info.get("split_count")
+    split_no = info.get("split_no")
+    if not isinstance(split_count, int) or split_count <= 1:
+        return
+    expected_idx = (split_no + 1) if isinstance(split_no, int) and split_no >= 0 else None
+    m_src = _SPLIT_SHARD_RE.match(src_gguf.name)
+    if m_src is not None:
+        src_prefix = m_src.group(1)
+        # Protect every existing sibling shard in the source directory from being overwritten
+        siblings: List[Path] = []
+        for idx in range(1, split_count + 1):
+            sib = src_gguf.parent / f"{src_prefix}-{idx:05d}-of-{split_count:05d}.gguf"
+            if sib.exists():
+                siblings.append(sib)
+        if siblings:
+            _assert_distinct_paths(siblings, [out_gguf])
+    if allow_nonsplit_name:
+        return
+    m_out = _SPLIT_SHARD_RE.match(out_gguf.name)
+    if m_out is None:
+        want_suffix = (
+            f"-{expected_idx:05d}-of-{split_count:05d}.gguf"
+            if expected_idx is not None
+            else f"-00001-of-{split_count:05d}.gguf"
+        )
+        raise ValueError(
+            f"Source {src_gguf.name} is a split GGUF shard (split.count={split_count}); "
+            f"llama.cpp requires output filename to end in '{want_suffix}' (got '{out_gguf.name}'). "
+            f"Use a matching shard filename in a separate directory (or pass --allow-nonsplit-name)."
+        )
+    out_idx = int(m_out.group(2))
+    out_cnt = int(m_out.group(3))
+    if out_cnt != split_count or (expected_idx is not None and out_idx != expected_idx):
+        want_suffix = (
+            f"-{expected_idx:05d}-of-{split_count:05d}.gguf"
+            if expected_idx is not None
+            else f"-XXXXX-of-{split_count:05d}.gguf"
+        )
+        raise ValueError(
+            f"Split shard index/count mismatch in output filename '{out_gguf.name}': "
+            f"source metadata has split.no={split_no}, split.count={split_count} (expected '{want_suffix}')."
+        )
 
 
 def _stream_patch_tensor(
@@ -777,11 +881,13 @@ def patch_full_gguf(
     *,
     tensor_name: str = "output.weight",
     compute_hash: bool = True,
+    allow_nonsplit_name: bool = False,
 ) -> Dict[str, object]:
     """Stream-copy a full GGUF while zeroing ONLY the banned rows of `output.weight`."""
     _assert_distinct_paths([src_gguf], [out_gguf])
 
     info = inspect_gguf_tensor(src_gguf, tensor_name=tensor_name)
+    _validate_split_output_path(src_gguf, out_gguf, info, allow_nonsplit_name=allow_nonsplit_name)
     ne0 = int(info["ne0"])
     ne1 = int(info["ne1"])
     row_bytes = int(info["row_bytes"])
@@ -999,10 +1105,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--preset",
         choices=("ja-strict", "ja-zh-only", "ja-scripts-only", "ja-strict-plus-extra"),
         default="ja-strict",
-        help="Hard-ban preset: ja-strict (default, 50,798 tokens on Qwen4), ja-zh-only (Chinese-only, keeps Hangul & Cyrillic), ja-scripts-only, or ja-strict-plus-extra",
+        help="Hard-ban preset: ja-strict (default), ja-zh-only (Chinese-only, keeps Hangul/Cyrillic/Vietnamese), ja-scripts-only, or ja-strict-plus-extra",
     )
     ap.add_argument("--keep-cyrillic", action="store_true", help="Do not zero Cyrillic tokens (Russian/Ukrainian/etc.)")
     ap.add_argument("--keep-hangul", action="store_true", help="Do not zero Hangul tokens (Korean)")
+    ap.add_argument("--keep-vietnamese", action="store_true", help="Do not zero Vietnamese toned/horn vowel tokens")
+    ap.add_argument(
+        "--allow-nonsplit-name",
+        action="store_true",
+        help="Allow --out filename that does not match -0000X-of-0000Y.gguf when patching a split GGUF shard",
+    )
     ap.add_argument(
         "--vocab-source",
         type=Path,
@@ -1045,6 +1157,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         protect_jis2004=args.protect_jis2004,
         keep_cyrillic=args.keep_cyrillic,
         keep_hangul=args.keep_hangul,
+        keep_vietnamese=args.keep_vietnamese,
     )
 
     preset_label = args.preset if args.ban_file is None else args.ban_file.stem
@@ -1066,6 +1179,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             ban_ids,
             tensor_name=args.tensor_name,
             compute_hash=compute_hash,
+            allow_nonsplit_name=args.allow_nonsplit_name,
         )
     elif args.in_place:
         result = patch_gguf_in_place(
