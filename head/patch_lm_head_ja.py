@@ -125,6 +125,7 @@ GGML_ALL_TYPE_SIZES: Dict[int, Tuple[str, int, int]] = {
 }
 
 MAX_VOCAB_PADDING_GAP = 1024
+MAX_KV_ARRAY_DEPTH = 16
 
 STREAM_CHUNK_BYTES = 32 * 1024 * 1024
 
@@ -144,8 +145,10 @@ def _read_u64(f) -> int:
     return struct.unpack("<Q", _read_exact(f, 8))[0]
 
 
-def _read_str(f) -> str:
+def _read_str(f, file_size: Optional[int] = None) -> str:
     n = _read_u64(f)
+    if file_size is not None and f.tell() + n > file_size:
+        raise EOFError(f"GGUF string length {n} extends past EOF ({f.tell() + n} > {file_size})")
     return _read_exact(f, n).decode("utf-8", errors="replace")
 
 
@@ -196,19 +199,31 @@ def _validate_row_ids(ids: Iterable[int], ne1: int, *, label: str = "ban_ids") -
     return sorted(validated)
 
 
-def _skip_kv_val(f, vtype: int, file_size: Optional[int] = None) -> None:
+def _skip_kv_val(f, vtype: int, file_size: Optional[int] = None, _depth: int = 0) -> None:
+    if _depth > MAX_KV_ARRAY_DEPTH:
+        raise ValueError(f"GGUF metadata array nesting depth exceeds limit ({MAX_KV_ARRAY_DEPTH})")
     if vtype == GGUF_TYPE_STRING:
         n = _read_u64(f)
+        if file_size is not None and f.tell() + n > file_size:
+            raise EOFError(f"GGUF metadata string extends past EOF ({f.tell() + n} > {file_size})")
         f.seek(n, os.SEEK_CUR)
     elif vtype == 9:  # ARRAY
         et, cnt = struct.unpack("<IQ", _read_exact(f, 12))
         if et in GGUF_SCALAR_SIZES:
-            f.seek(cnt * GGUF_SCALAR_SIZES[et], os.SEEK_CUR)
+            step = cnt * GGUF_SCALAR_SIZES[et]
+            if file_size is not None and f.tell() + step > file_size:
+                raise EOFError(f"GGUF metadata array extends past EOF ({f.tell() + step} > {file_size})")
+            f.seek(step, os.SEEK_CUR)
         else:
+            if file_size is not None and cnt > file_size:
+                raise EOFError(f"GGUF metadata array count {cnt} exceeds file_size {file_size}")
             for _ in range(cnt):
-                _skip_kv_val(f, et, file_size=file_size)
+                _skip_kv_val(f, et, file_size=file_size, _depth=_depth + 1)
     elif vtype in GGUF_SCALAR_SIZES:
-        f.seek(GGUF_SCALAR_SIZES[vtype], os.SEEK_CUR)
+        step = GGUF_SCALAR_SIZES[vtype]
+        if file_size is not None and f.tell() + step > file_size:
+            raise EOFError(f"GGUF metadata scalar extends past EOF ({f.tell() + step} > {file_size})")
+        f.seek(step, os.SEEK_CUR)
     else:
         raise ValueError(f"Unsupported GGUF metadata value type: {vtype}")
     if file_size is not None and f.tell() > file_size:
@@ -450,6 +465,7 @@ def resolve_ban_ids(
     keep_cyrillic: bool = False,
     keep_hangul: bool = False,
     keep_vietnamese: bool = False,
+    keep_incomplete_utf8_prefixes: bool = False,
 ) -> Tuple[List[int], Dict[str, object]]:
     """Compute or load the exact sorted list of token IDs to zero in `output.weight`."""
     default_special = 248044 if n_vocab == 248320 else n_vocab
@@ -487,10 +503,12 @@ def resolve_ban_ids(
                         continue
                     t1, _ = gbl.decode_token_text(tok, mode, u2b)
                     t2, _ = gbl.decode_token_text(g_map[tid][0], g_map[tid][1], u2b)
-                    if t1 != t2:
+                    b1 = gbl.decode_token_raw_bytes(tok, mode, u2b)
+                    b2 = gbl.decode_token_raw_bytes(g_map[tid][0], g_map[tid][1], u2b)
+                    if t1 != t2 or b1 != b2:
                         raise ValueError(
                             f"External --vocab-source {vocab_source} disagrees with tokenizer embedded in {gguf_path} "
-                            f"at token ID {tid}: {t1!r} != {t2!r}"
+                            f"at token ID {tid}: {t1!r}/{b1!r} != {t2!r}/{b2!r}"
                         )
         eff_special = (
             special_start
@@ -535,10 +553,12 @@ def resolve_ban_ids(
                     continue
                 t1, _ = gbl.decode_token_text(tok, mode, u2b)
                 t2, _ = gbl.decode_token_text(g_map[tid][0], g_map[tid][1], u2b)
-                if t1 != t2:
+                b1 = gbl.decode_token_raw_bytes(tok, mode, u2b)
+                b2 = gbl.decode_token_raw_bytes(g_map[tid][0], g_map[tid][1], u2b)
+                if t1 != t2 or b1 != b2:
                     raise ValueError(
                         f"External --vocab-source {vocab_source} disagrees with tokenizer embedded in {gguf_path} "
-                        f"at token ID {tid}: {t1!r} != {t2!r}"
+                        f"at token ID {tid}: {t1!r}/{b1!r} != {t2!r}/{b2!r}"
                     )
         # Note: Hugging Face vocab.json / tokenizer.json often contain only base BPE + added tokens
         # (e.g. 248,044..248,077) while output.weight is padded to ne1=248,320; trailing rows >= eff_special
@@ -568,6 +588,7 @@ def resolve_ban_ids(
             include_jis2004=protect_jis2004,
             soft_en_prose=False,
             protect_tech_code=False,
+            ban_incomplete_utf8_prefixes=not keep_incomplete_utf8_prefixes,
         )
         raw_ids = list(plan["banned_ids"])  # type: ignore[arg-type]
         meta["source"] = "preset"
@@ -611,16 +632,110 @@ def _kv_u32(key: str, val: int) -> bytes:
     return _gguf_str(key) + struct.pack("<II", GGUF_TYPE_UINT32, val)
 
 
+def read_gguf_kit_metadata(src_gguf: Path) -> Dict[str, object]:
+    """Return any existing `qwen4_ja_kit.*` KV keys present in `src_gguf` (fail-closed on invalid GGUF)."""
+    found: Dict[str, object] = {}
+    file_size = src_gguf.stat().st_size
+    with open(src_gguf, "rb") as f:
+        magic = _read_exact(f, 4)
+        if magic != GGUF_MAGIC:
+            raise ValueError(f"Not a valid GGUF file: {src_gguf}")
+        ver, _n_tensors, n_kv = struct.unpack("<IQQ", _read_exact(f, 20))
+        if ver not in (2, 3):
+            raise ValueError(f"Unsupported GGUF version {ver} in {src_gguf} (expected 2 or 3)")
+        for _ in range(n_kv):
+            key = _read_str(f, file_size=file_size)
+            vtype = struct.unpack("<I", _read_exact(f, 4))[0]
+            if key.startswith("qwen4_ja_kit."):
+                if vtype == GGUF_TYPE_STRING:
+                    found[key] = _read_str(f, file_size=file_size)
+                elif vtype == GGUF_TYPE_UINT32:
+                    found[key] = struct.unpack("<I", _read_exact(f, 4))[0]
+                elif vtype == 6:  # FLOAT32
+                    found[key] = struct.unpack("<f", _read_exact(f, 4))[0]
+                else:
+                    _skip_kv_val(f, vtype, file_size=file_size)
+                    found[key] = True
+            else:
+                _skip_kv_val(f, vtype, file_size=file_size)
+    return found
+
+
+def rebuild_gguf_header_with_extra_kvs(
+    src_gguf: Path,
+    extra_kvs: List[bytes],
+    *,
+    strip_prefixes: Tuple[str, ...] = ("qwen4_ja_kit.",),
+) -> Tuple[bytes, int]:
+    """Rebuild the GGUF header of `src_gguf`, stripping any KV keys matching `strip_prefixes`,
+    appending `extra_kvs`, preserving the tensor info directory verbatim, and re-padding to
+    the file's `general.alignment`.
+
+    Because all GGUF tensor offsets are relative to `data_start`, copying `[old_data_start:]`
+    after the returned header keeps every non-patched tensor 100% bit-identical.
+    Returns `(new_header_bytes, old_data_start)`.
+    """
+    file_size = src_gguf.stat().st_size
+    with open(src_gguf, "rb") as f:
+        if _read_exact(f, 4) != GGUF_MAGIC:
+            raise ValueError(f"Not a valid GGUF file: {src_gguf}")
+        ver, n_tensors, n_kv = struct.unpack("<IQQ", _read_exact(f, 20))
+        if ver not in (2, 3):
+            raise ValueError(f"Unsupported GGUF version {ver} in {src_gguf} (expected 2 or 3)")
+
+        alignment = GGUF_DEFAULT_ALIGNMENT
+        kept_kvs: List[bytes] = []
+        for _ in range(n_kv):
+            start_pos = f.tell()
+            key = _read_str(f, file_size=file_size)
+            vtype = _read_u32(f)
+            if key == "general.alignment" and vtype == GGUF_TYPE_UINT32:
+                alignment = _read_u32(f)
+                if alignment == 0 or (alignment & (alignment - 1)) != 0:
+                    raise ValueError(f"Invalid general.alignment={alignment} in {src_gguf}")
+            else:
+                _skip_kv_val(f, vtype, file_size=file_size)
+            end_pos = f.tell()
+            if not any(key.startswith(p) for p in strip_prefixes):
+                f.seek(start_pos)
+                kept_kvs.append(_read_exact(f, end_pos - start_pos))
+
+        tinfo_start = f.tell()
+        seen_names: Set[str] = set()
+        for _ in range(n_tensors):
+            tname = _read_str(f, file_size=file_size)
+            if tname in seen_names:
+                raise ValueError(f"Duplicate tensor name {tname!r} in {src_gguf}")
+            seen_names.add(tname)
+            ndims = _read_u32(f)
+            if ndims == 0 or ndims > 4:
+                raise ValueError(f"Invalid ndims={ndims} in {src_gguf}")
+            _read_exact(f, 8 * ndims + 12)
+        tinfo_end = f.tell()
+        f.seek(tinfo_start)
+        tinfo_raw = _read_exact(f, tinfo_end - tinfo_start)
+        old_data_start = ((tinfo_end + alignment - 1) // alignment) * alignment
+        if old_data_start > file_size:
+            raise EOFError(f"GGUF old_data_start={old_data_start} exceeds file_size={file_size}")
+
+    all_kvs = kept_kvs + list(extra_kvs)
+    hdr = bytearray()
+    hdr += GGUF_MAGIC
+    hdr += struct.pack("<IQQ", ver, n_tensors, len(all_kvs))
+    for kv in all_kvs:
+        hdr += kv
+    hdr += tinfo_raw
+    pad = (alignment - (len(hdr) % alignment)) % alignment
+    hdr += b"\x00" * pad
+    return bytes(hdr), old_data_start
+
+
 def _read_raw_kv_entries(
     src_gguf: Path,
     *,
-    skip_prefixes: Tuple[str, ...] = ("tokenizer.", "split."),
+    skip_prefixes: Tuple[str, ...] = ("tokenizer.", "split.", "qwen4_ja_kit."),
     skip_keys: Tuple[str, ...] = (
         "general.alignment",
-        "qwen4_ja_kit.preset",
-        "qwen4_ja_kit.rows_zeroed",
-        "qwen4_ja_kit.alpha_lower",
-        "qwen4_ja_kit.alpha_title",
     ),
 ) -> List[bytes]:
     """Copy non-tokenizer, non-split raw KV entries verbatim from `src_gguf` so Strata engine checks
@@ -693,6 +808,28 @@ def build_standalone_head_header(
 _SPLIT_SHARD_RE = re.compile(r"^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$", re.IGNORECASE)
 
 
+def _protect_split_siblings(
+    src_gguf: Path,
+    outputs: Iterable[Optional[Path]],
+    info: Dict[str, object],
+) -> None:
+    """Protect every existing sibling shard of a split GGUF from being overwritten by any output."""
+    split_count = info.get("split_count")
+    if not isinstance(split_count, int) or split_count <= 1:
+        return
+    m_src = _SPLIT_SHARD_RE.match(src_gguf.name)
+    if m_src is None:
+        return
+    src_prefix = m_src.group(1)
+    siblings: List[Path] = []
+    for idx in range(1, split_count + 1):
+        sib = src_gguf.parent / f"{src_prefix}-{idx:05d}-of-{split_count:05d}.gguf"
+        if sib.exists():
+            siblings.append(sib)
+    if siblings:
+        _assert_distinct_paths(siblings, outputs)
+
+
 def _validate_split_output_path(
     src_gguf: Path,
     out_gguf: Path,
@@ -706,17 +843,7 @@ def _validate_split_output_path(
     if not isinstance(split_count, int) or split_count <= 1:
         return
     expected_idx = (split_no + 1) if isinstance(split_no, int) and split_no >= 0 else None
-    m_src = _SPLIT_SHARD_RE.match(src_gguf.name)
-    if m_src is not None:
-        src_prefix = m_src.group(1)
-        # Protect every existing sibling shard in the source directory from being overwritten
-        siblings: List[Path] = []
-        for idx in range(1, split_count + 1):
-            sib = src_gguf.parent / f"{src_prefix}-{idx:05d}-of-{split_count:05d}.gguf"
-            if sib.exists():
-                siblings.append(sib)
-        if siblings:
-            _assert_distinct_paths(siblings, [out_gguf])
+    _protect_split_siblings(src_gguf, [out_gguf], info)
     if allow_nonsplit_name:
         return
     m_out = _SPLIT_SHARD_RE.match(out_gguf.name)
@@ -798,10 +925,19 @@ def extract_standalone_head_gguf(
     tensor_name: str = "output.weight",
     preset_label: str = "ja-strict",
     compute_hash: bool = True,
+    force_repatch: bool = False,
 ) -> Dict[str, object]:
     """Extract and patch ONLY `output.weight` into a compact standalone GGUF v3 file."""
     _assert_distinct_paths([src_gguf], [out_gguf])
+    if not force_repatch:
+        existing_kit = read_gguf_kit_metadata(src_gguf)
+        if existing_kit and ("qwen4_ja_kit.profile" in existing_kit or "qwen4_ja_kit.alpha_lower" in existing_kit):
+            raise ValueError(
+                f"Source GGUF {src_gguf} already contains conditional qwen4_ja_kit metadata ({sorted(existing_kit.keys())}); "
+                "re-extracting would discard conditional provenance. Pass force_repatch=True / --force-repatch to override."
+            )
     info = inspect_gguf_tensor(src_gguf, tensor_name=tensor_name)
+    _protect_split_siblings(src_gguf, [out_gguf], info)
     ne0 = int(info["ne0"])
     ne1 = int(info["ne1"])
     ttype = int(info["ttype"])
@@ -1111,6 +1247,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--keep-hangul", action="store_true", help="Do not zero Hangul tokens (Korean)")
     ap.add_argument("--keep-vietnamese", action="store_true", help="Do not zero Vietnamese toned/horn vowel tokens")
     ap.add_argument(
+        "--keep-incomplete-utf8-prefixes",
+        action="store_true",
+        help="Do not statically zero 2-byte incomplete UTF-8 prefixes whose completions are banned",
+    )
+    ap.add_argument(
         "--allow-nonsplit-name",
         action="store_true",
         help="Allow --out filename that does not match -0000X-of-0000Y.gguf when patching a split GGUF shard",
@@ -1132,6 +1273,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--special-start", type=int, default=None, help="Override first special token ID to protect")
     ap.add_argument("--tensor-name", default="output.weight", help="Target LM head tensor name (default: output.weight)")
     ap.add_argument("--no-hash", action="store_true", help="Skip SHA-256 computation for maximum speed")
+    ap.add_argument(
+        "--force-repatch",
+        action="store_true",
+        help="Allow overwriting/re-extracting a GGUF that already contains qwen4_ja_kit.* conditional metadata",
+    )
     args = ap.parse_args(argv)
 
     if args.in_place and not args.yes_in_place:
@@ -1142,6 +1288,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         [args.gguf, args.vocab_source, resolved_vsrc, args.ban_file, args.extra_zh_phrases],
         [args.extract_head_gguf, args.out],
     )
+
+    if not args.verify_only and not args.force_repatch:
+        existing_kit = read_gguf_kit_metadata(args.gguf)
+        if existing_kit and ("qwen4_ja_kit.profile" in existing_kit or "qwen4_ja_kit.alpha_lower" in existing_kit):
+            raise ValueError(
+                f"Source GGUF {args.gguf} already contains conditional qwen4_ja_kit metadata ({sorted(existing_kit.keys())}); "
+                "re-patching would discard conditional provenance. Pass --force-repatch to override."
+            )
 
     info = inspect_gguf_tensor(args.gguf, tensor_name=args.tensor_name)
     n_vocab = int(info["ne1"])
@@ -1158,6 +1312,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         keep_cyrillic=args.keep_cyrillic,
         keep_hangul=args.keep_hangul,
         keep_vietnamese=args.keep_vietnamese,
+        keep_incomplete_utf8_prefixes=args.keep_incomplete_utf8_prefixes,
     )
 
     preset_label = args.preset if args.ban_file is None else args.ban_file.stem
@@ -1171,6 +1326,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             tensor_name=args.tensor_name,
             preset_label=preset_label,
             compute_hash=compute_hash,
+            force_repatch=args.force_repatch,
         )
     elif args.out is not None:
         result = patch_full_gguf(

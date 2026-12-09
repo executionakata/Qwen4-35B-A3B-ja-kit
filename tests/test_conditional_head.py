@@ -413,19 +413,31 @@ class TestConditionalHead(unittest.TestCase):
             self.assertEqual(res["rows_bit_identical"], 4) # tid=0,2,3,5
             src_raw = src.read_bytes()
             out_raw = out_ok.read_bytes()
-            self.assertEqual(len(out_raw), len(src_raw))
+            self.assertEqual(res["output_bytes"], len(out_raw))
             self.assertEqual(res["file_sha256"], hashlib.sha256(out_raw).hexdigest())
+            # Full-GGUF output MUST embed qwen4_ja_kit.* provenance and block unforced re-patching!
+            kit_meta = plh.read_gguf_kit_metadata(out_ok)
+            self.assertEqual(kit_meta.get("qwen4_ja_kit.version"), "0.5.0")
+            self.assertEqual(kit_meta.get("qwen4_ja_kit.profile"), "coding")
+            with self.assertRaises(ValueError):
+                bch.patch_full_cond_gguf(out_ok, out_dir / "dup-00001-of-00002.gguf", a_ja, [4], {1: 2.0})
 
-            info = plh.inspect_gguf_tensor(src)
-            start = int(info["abs_offset"])
-            end = start + int(info["total_bytes"])
-            # Prefix and suffix (including nonzero padding 0xEE) are 100% bit-identical
-            self.assertEqual(out_raw[:start], src_raw[:start])
-            self.assertEqual(out_raw[end:], src_raw[end:])
+            src_info = plh.inspect_gguf_tensor(src)
+            out_info = plh.inspect_gguf_tensor(out_ok)
+            s_start = int(src_info["abs_offset"])
+            s_end = s_start + int(src_info["total_bytes"])
+            o_start = int(out_info["abs_offset"])
+            o_end = o_start + int(out_info["total_bytes"])
+            # Data section before output.weight (pre_bytes) and after output.weight (pad_mid + post_bytes) are 100% bit-identical
+            self.assertEqual(out_raw[o_start - 128 : o_start], src_raw[s_start - 128 : s_start])
+            self.assertEqual(out_raw[o_end:], src_raw[s_end:])
             # Hard-banned row 4 is exact 0x00; untouched/zero-penalty rows (0, 2, 3, 5) are bit-identical
-            self.assertEqual(out_raw[start + 4 * 68 : start + 5 * 68], b"\x00" * 68)
+            self.assertEqual(out_raw[o_start + 4 * 68 : o_start + 5 * 68], b"\x00" * 68)
             for tid in (0, 2, 3, 5):
-                self.assertEqual(out_raw[start + tid * 68 : start + (tid + 1) * 68], src_raw[start + tid * 68 : start + (tid + 1) * 68])
+                self.assertEqual(
+                    out_raw[o_start + tid * 68 : o_start + (tid + 1) * 68],
+                    src_raw[s_start + tid * 68 : s_start + (tid + 1) * 68],
+                )
 
             # Unsupported quant type (Q4_K = 12) must fail closed before writing any temp file
             src_q4k = Path(td) / "q4k.gguf"

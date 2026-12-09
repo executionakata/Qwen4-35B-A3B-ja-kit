@@ -1,78 +1,74 @@
-# Qwen4-35B-A3B-ja-kit（日本語ガイド）
+# Qwen4-35B-A3B-ja-kit v0.5.0（日本語ガイド）
 
 [English README](README.md) · **[ビルド済み成果物（Hugging Face: `executionakata/Qwen4-35B-A3B-ja-kit`）](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)**
 
-**Qwen4-35B-A3B**（および互換トークナイザの Qwen 系モデル）において、**ベースモデルの再学習なし**で外国語混入および日本語中の不自然な英単語混入を抑止し、日本語推論・コーディング・長編執筆品質を引き上げるためのオープンソース（**Apache-2.0**）ツールキットです。**Strata**（実機検証済み）・**`llama.cpp`**（Rank-1 F32 LoRA および `--out-full-gguf` 条件付きパッチ実機検証済み）・**Ollama / LM Studio**（フル GGUF パッチ）・**vLLM / OpenAI 互換サーバー**（実行時 `logit_bias`）に対応します。
+**Qwen4-35B-A3B**（標準 Unsloth 版および無検閲 `Heretic-v2` 版）において、**ベースモデルの再学習なし**で外国語混入・UTF-8 バイトフォールバック簡体字・不自然な英単語/欧州語混入を抑止し、日本語推論・コーディング・長編小説品質を引き上げるオープンソース（**Apache-2.0**）ツールキットです。**Strata**（`0.1.75.1` 実機検証済）・**`llama.cpp`**（Rank-1 F32 LoRA および `--out-full-gguf` 条件付きパッチ実機検証済）・**Ollama / LM Studio**（フル GGUF パッチ）・**vLLM / OpenAI 互換サーバー**（実行時 `logit_bias`）に対応します。
 
-## なぜ必要か
+---
 
-日本語での利用時（特に OpenCode など英語のソースコード・ツール定義・ログがコンテキストの大半を占める環境）に、素の `Qwen/Qwen4-35B-A3B` は以下の混入を繰り返します：
+## v0.5.0 の主な進化（Dual-Track 分離設計）
 
-- **簡体字・非 JIS 漢字の混入**（`这是`, `对于`, `啥`, `构`, `无`, `间`, `特征`, `最后`）
-- **中国語文法表現・JIS 第2水準簡体字の混入**（`有的`, `好的`, `批量`, `并`, `档`, `它`, `日志`, `返回`, `破坏`）
-- **キリル文字・ハングルの突発混入**（`автор`, `루프`, `허용`, `차단`, `리턴`）
-- **日本語回答・小説中の不自然な英単語混入**（中国語遮断後の英語リバウンド含む）
+1. **用途別 2 トラック完全分離（両 Track とも既定 CVEC OFF）**:
+   - **Track A — コーディング・OpenCode・日常推論（`--profile coding`, 標準 Unsloth `UD-Q4_K_XL` / `UD-Q4_K_S` / `UD-IQ4_XS`）**:
+     - **`head/probe_ja_v2_loop_inv.npz`** — `loop_passes=1` と `loop_passes=2` の対データに Pass 間差分正則化（$\gamma \|a^\top (h^{(2)} - h^{(1)})\|^2$）を課した **Paired Loop-Invariant Ridge** プローブ（外側 Nested-CV の JA vs `<think>` AUROC **`0.999980` / `0.999978`**、Pass 間乖離中央値 **`0.0089`**）。
+     - **`lp=1` と `lp=2` の双方で `code KL = 0.00087`（完全一致）**・**Top-64 禁止語侵入 `0 / 5,994`**・`opencode_ja_eval.py` **`80 / 80` 完走＆外国語 `0 / 0`**・**文字列忠実往復（`café.csv`/`Café Müller`/`Pokémon`/`設定.json`）・Rust トレイト（`Fn`/`Eq`/`Ord`/`Hz`/`.take()`）・日本語複合語（`行列表現`/`能否`）100% 保持**を実証。
+   - **Track B — 無検閲日本語小説・創作（`--profile novel`, `OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF`）**:
+     - **`head/probe_ja_v2_heretic.npz`** — `Heretic-v2` 本体の隠れ状態から直接抽出した専用プローブ（外側 Nested-CV AUROC **`0.999946`**）。**CVEC OFF 既定**により `<think>` 肥大化と英語/Agent KL 悪化を解消。
+     - **Allowlist 反転型逃げ道閉鎖（`--profile novel`）**: 記号前置英語（`-space`, `.take`, `/all`, `_DIRECT_`）、2 文字/ALLCAPS 英語スリップ、`Latin-1/Latin-Extended` アクセント語（`×`/`÷` とヘボン式長音 `ĀāĒēĪīŌōŪū` は保護）、高 BAN 2 バイト UTF-8 接頭辞（`0xE8 0xB0`）、群 A ソフト中国語（`功能`）を一括封鎖しつつ、現代日本語の日常略語・単位（`LINE`, `SNS`, `OK`, `500kcal`, `100cm`, `Wi-Fi`, `II`〜`XII`, `1920×1080`, `Tōkyō`）および `<think>`/`</think>` 制御タグを完全保護。
+     - CVEC なしにもかかわらず `Heretic-v2` の `ja_novel` PPL を `39.211` → **`36.754`（`-6.27%`）**、`ja_novel` 英語/1k を `2.61` → **`0.38`（`-85.4%`）** へ大幅改善し、**公式サンプリング `T=1.0` のまま外国語 `0 / 0`・散文記号逃げ道 `0`**（4 温度 40 応答＋14,506 字長文小説）を達成。
+2. **静的 2 バイト＆空白前置 3 バイト不完全 UTF-8 接頭辞監査（`ban/generate_ban_list.py`）**:
+   - 不完全 UTF-8 接頭辞 `[b0, b1]` および `[0x20, b0, b1]` の到達可能 64 文字を全数監査し、**`252` 個の純外国語接頭辞**（裸 2 バイト `138` 個〔`绫` `0xE7 0xBB`・`缲` `0xE7 0xBC` 含む〕＋空白前置ハングル接頭辞 `114` 個）を静的に厳密ゼロ化、`24` 個を `--profile novel` でソフト減衰。推論負荷ゼロで UTF-8 バイトフォールバック簡体字を根絶します。
+   - クリーンルーム Group-A 純中国語リスト（`ja-strict` 計 **`53,492`** 行）：`几何`・`能否`・`写入`・裸の `列表` を除外し、実 248K BPE トークナイザで `行列表現`/`配列表`/`時系列表`/`堀之内` 等の **BPE 衝突 `0`** を検証済み。
+3. **活性 2 次モーメント重み付き `Q6_K` 再量子化（`head/build_conditional_head.py`）**:
+   - `.npz` プローブ同梱の $v_j = \mathbb{E}[h_j^2]$ を用いた `float64` 符号付きスケール探索＋subnormal `d` (`2^-24`) 保護＋全ブロック RTN 非劣性比較により、**実隠れ状態 $H_{\text{eval}}$ 上の真のロジット RMSE を RTN 比 `-20.2%`〜`-23.1%` 削減**しつつ **`99.6%`〜`100.0%`** のステアリングを完全保持（無音キャンセル `0` 行）。
+4. **公開プローブ抽出 CLI（`head/extract_probe.py`）＆ 二重適用防止ガード**:
+   - `gr_read(R)` 抽出・Paired Loop-Invariant Ridge・リーク無し fold 内較正＋外側 Nested CV・明示受入ゲート・トランザクショナル `.npz`/`.bin`/`_report.json` 保存を標準ライブラリ＋`numpy` のみで再現可能。
+   - `--out-full-gguf`（Full-GGUF）・単独ヘッド・LoRA すべてに `qwen4_ja_kit.*` 来歴 KV を刻印し、fail-closed な二重パッチ防止・split 兄弟シャード保護・全 248K 行差分検証器 `verify_cond_head_gguf()` を備えます。
 
-### ベースモデル再学習なしの3つの抑止方式（v0.4.1）
-
-1. **条件付き `output.weight` 編集（$\Delta W_{\text{out}} = b_{\text{en}} a_{\text{ja}}^T$, `head/build_conditional_head.py`）— *Strata・`llama.cpp` 向け最推奨***：
-   - 24 系列の自作 Apache-2.0 校正コーパス（`5,763` トークン、`head/calibration_ja_cond_v1.json`）から Qwen4 の `gr_read(R)` `lm_head` 入力上で 5-fold グループ交差検証済み L2 Ridge プローブ（`head/probe_ja_v1.bin`, `8,192 B` / `8 KiB`, 学習時は CVEC なし）を使用：
-     - **OOF AUROC**: 全体 `0.99736`、日本語最終回答 vs 英語 `<think>` **`0.99915`**。
-     - **平均活性値（$a_{\text{ja}} \cdot h$）**: `ja_final_ans = +1.000`、`en_think = +0.010`、`english_code = -0.018`、`zh_ko_control = +0.057`、`code_in_ja = +0.122`。（※ 線形内積のため $a_{\text{ja}} \cdot h < 0$ では対象英単語に微小な正ブーストが掛かります。）
-   - **Strata 向け単独ヘッド（`--native-head-gguf`, `417,180,992 B` / `397.85 MiB`）— 用途別2プロファイル**：
-     - **`--profile coding`（`output-head-ja-cond-a20-q6_k.gguf`, `α_lower=2.0, α_title=0.8`）** — コーディング／エージェント最推奨（`code` Top-1 `99.30%` / KL `0.00097`）。
-     - **`--profile novel`（`output-head-ja-cond-novel-q6_k.gguf`, `α_lower=3.0, α_title=1.8`）** — 日本語長編小説向けパレート最適（`ja_novel` の TitleCase 英語スリップを `cond_a20` 比 `-55%` 削減、CVEC 併用で `ja_novel` PPL **`-5.10%`**）。
-     - 全 `248,320` 語彙行の内訳：**`53,214` 行の `ja-strict` 厳密ゼロ化**（ベトナム語声調・角付き母音 `2,389` 行＋BPE 衝突ゼロを確認済みの複字中国語 `27` 語を追加、`埴輪 挂甲の武人`・`革新的`・`暗渠道`・`最新的中実績` 等を完全保護）＋ **`92,210` 行の英語散文条件付き減衰**（小文字 `69,050` 行、TitleCase `23,031` 行、ALLCAPS 散文拒否リスト `129` 行）＋ **`102,896` 行のビット完全維持**（明示保護した技術/コード語・主要非辞書ブランド `6,203` 行を内数として含み、日本語・`snake_case`・`.py`/`.md`/`.com`・CLI フラグ・数字・記号・不完全 UTF-8・特殊トークンをすべて無変更維持）。
-     - **推論時の追加演算オーバーヘッドゼロ・Strata 本体ソースパッチ不要**、Unsloth `UD-IQ4_XS` / `UD-Q4_K_S` / `UD-Q4_K_XL` の 3 量子化で共用可能。
-   - **フル／シャード GGUF 条件付きパッチ（`--out-full-gguf`, `Q6_K`/`Q8_0`/`F32`/`F16`/`BF16` 対応）— *`llama.cpp 1.1.0-dev` 実機検証済***：
-     - Unsloth シャードを単一パスで丸ごとストリームコピーしつつ `output.weight` のみ条件付き編集（22 GB シャードを `24.2秒` でパッチ、実機 `llama-server` ロード＋Top-64 禁止語 `0` 確認済、`<think>` 内も含め完全ハードゼロ化）。
-   - **`llama.cpp` 向け Rank-1 F32 LoRA（`--lora`, `1,002,048 B` / `0.96 MiB` `qwen4-ja-cond-lora.gguf` / `qwen4-ja-cond-novel-lora.gguf`）— *`llama.cpp 1.1.0-dev` 実機検証済***：
-     - Rank-1 F32 LoRA（`rank=1, alpha=1.0`, CUDA 4バイト整列）を `llama-server 1.1.0-dev`（commit `59b7165`）で `scale = 0.0 → 0.5 → 1.0 → 0.0` 実測検証：日本語アンカー `0.0000`、小文字英語 `-1.5637`、TitleCase `-0.6255`、外国語 `-4.6910`（$a_{\text{ja}} \cdot h = 0.7818$）、半スケール線形性 `2.000x`・`0.0` 完全復帰・英語コード `+0.0894` を確認。
-     - **注意**：`foreign_penalty > 0` の LoRA は**無パッチのベース GGUF 専用**です（`head_zero` 上へ重ねる場合は `--foreign-penalty 0` を指定）。`<think>` 内も含めたハード遮断には `--out-full-gguf` または方式2を使用してください。
-2. **純粋 `output.weight` 厳密ゼロ化（`head/patch_lm_head_ja.py`）— *標準ライブラリのみ***：
-   - `53,214` 語（韓国語・ロシア語・ベトナム語を残す `--preset ja-zh-only` は `25,438` 語）のみを厳密 `0x00` 化し、非禁止ロジットを **100% ビット完全一致（`max |Δz| = 0.0`）**・推論負荷ゼロで保持します。
-3. **実行時 `logit_bias`（`ban/generate_ban_list.py`）＋ Strata 専用 Gram-Schmidt Control Vector（`cvec/qwen4_ja_project_gs.gguf`）**：
-   - 長編小説での強い英語抑制（`ja-novel -5.0`）、vLLM / OpenAI 互換サーバー、リクエスト単位の動的 ON/OFF（`"logit_bias": {}`）に最適。
+---
 
 ## バックエンド別対応表
 
-| バックエンド | 純粋ゼロ化ヘッド (`patch_lm_head_ja.py`) | 条件付き焼込みヘッド (`build_conditional_head.py`) | Rank-1 条件付き LoRA (`qwen4-ja-cond-lora.gguf`) | Strata 射影 CVEC (`qwen4_ja_project_gs.gguf`) | 実行時 `logit_bias.json` (`generate_ban_list.py`) |
+| バックエンド | 純粋ゼロ化ヘッド (`patch_lm_head_ja.py`) | 条件付き焼込みヘッド (`build_conditional_head.py`) | Rank-1 条件付き LoRA (`--export-lora-gguf`) | Strata 射影 CVEC (`qwen4_ja_project_gs.gguf`) | 実行時 `logit_bias.json` (`generate_ban_list.py`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| **Strata (`v0.2.26+`)** | 実機検証済 (`--native-head-gguf`) | **実機検証済 (`--native-head-gguf`, 最推奨)** | 不要（焼込みヘッド使用） | **実機検証済 (`--cvec-mode project` 専用)** | 実機検証済（任意パッチ） |
-| **`llama.cpp` (`llama-server 1.1.0+`)** | 実機検証済 (`--out` / `--in-place`) | **実機検証済 (`--out-full-gguf`, 最推奨)** | **実機検証済 (`--lora`, F32 `0.96 MiB`)** | **使用厳禁** *(加算型のためドリフトを増幅)* | 対応（件数上限はサーバー依存） |
+| **Strata (`v0.2.26+`, `0.1.75.1+`)** | 実機検証済 (`--native-head-gguf`) | **実機検証済 (`--native-head-gguf`, 最推奨, CVEC OFF)** | 不要（焼込みヘッド使用） | 任意（`--cvec-mode project` 専用、v0.5.0 既定 OFF） | 実機検証済（任意パッチ） |
+| **`llama.cpp` (`llama-server 1.1.0+`)** | 実機検証済 (`--out` / `--in-place`) | **実機検証済 (`--out-full-gguf`, 最推奨)** | **実機検証済 (`--lora`, F32 `0.96 MiB`)** | **使用厳禁** *(加算型のためドリフト増幅)* | 対応（件数上限はサーバー依存） |
 | **Ollama / LM Studio** | 対応 (`--out` / `--in-place`) | 対応 (`--out-full-gguf`) | 非対応 | **使用厳禁** | クライアント依存 |
 | **vLLM / OpenAI API** | 非対応 | 非対応 | 非対応 | 非対応 | 対応（`logit_bias` 上限要確認） |
 
+> [!CAUTION]
+> **サンプラー・運用上の重要事項**:
+> - 厳密ゼロ化は `w_i · h == 0.0`（`-inf` ではない）を保証するため、必ず **`top_k=20`**（または `min_p >= 0.01`）を有効にしてください。
+> - サンプリングは公式モデルカード推奨値 **`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`** を既定としてください。長文（`12K+`）で `T=0.6` に下げると記号反復ループを起こしやすくなり、v0.5.0 Track B では `T=1.0` のまま散文逃げ道 `0` を達成しているため温度低下は不要です。
+> - **Heretic-v2 (`Track B`) の思考予算推奨**: `Heretic-v2` は長文・厳格制約タスクで `<think>` が過長化するモデル固有特性があるため、Strata では **`reasoning_budget_tokens`（短編 `1536`–`2048` / 長文多課題 `4096`）** の併用を推奨します。
+> - **`cvec/qwen4_ja_project_gs.gguf` を `llama.cpp` に渡さないでください**（Strata の射影除去モード専用であり、加算型の `llama.cpp` ではドリフトを増幅します）。
+
 > [!WARNING]
-> **推奨モデル量子化（フルスタック運用は `UD-Q4_K_S` 以上）**: `CVEC` + Thinking + 公式 `Loop.safetensors` を併用するフル構成は **`UD-Q4_K_S` 以上**（`UD-Q4_K_S` / `UD-Q4_K_XL` / `Q8_0`）を使用してください（`UD-IQ4_XS` での `CVEC+Loop2` 併用時は `<think>` ループを確認済。一方 `UD-Q4_K_S` は全 `3` 条件 × `10` ラン = **`30/30`（100%）ループゼロ**）。※ `head_zero` 単体（`CVEC`/`Loop2` なし）は非禁止ロジット完全一致で動作します。Thinking では必ず公式モデルカード推奨サンプリング（`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0`）を使用してください。
->
-> **Loop 併用時の注意（`cond_a20` / `CVEC` は `loop_passes=1` 推奨）**: `head/probe_ja_v1.bin`（`cond_a20`）と `cvec/qwen4_ja_project_gs.gguf`（`L34..38`）はいずれも **`loop_passes=1`**（通常シングルパス）の隠れ状態で校正されています。公式 `Loop.safetensors` で `loop_passes=2` を有効化すると最終隠れ状態の分布がずれ、長文日本語での英語条件付き減衰・CVEC の効きが弱まります。`cond_a20`（＋CVEC）運用では **`loop_passes=1`** を推奨します。`loop_passes=2` を重視する場合は、プローブ非依存の純粋ゼロ化ヘッド（`output-head-ja-strict-q6_k.gguf`）または実行時 `ja-strict` `logit_bias` を使用してください（下記セクション3参照）。
+> **推奨量子化（`UD-Q4_K_S` 以上）**: Thinking＋公式 `Loop.safetensors` (`lp=2`) 併用時は **`UD-Q4_K_S` / `UD-Q4_K_XL` / `Q8_0`** を推奨します。Track A の単独ヘッドは Unsloth `UD-IQ4_XS` / `UD-Q4_K_S` / `UD-Q4_K_XL` の 3 量子化で 100% 共用可能です（元 `output.weight` SHA-256 `3aca187e...` 完全一致確認済）。
 
-> [!CAUTION]
-> **ゼロ化ヘッド利用時のサンプラー要件**: 厳密ゼロ化が数学的に保証するのは `w_i · h == 0.0`（ロジット `0.0` であり `-inf` ではない）です。`UD-Q4_K_XL` 上の 24 点全語彙生 float32 実測では `min(z_(20)) = +7.33`・`min(z_(64)) = +5.85 > 0.0` を確認し、`top_k <= 64`（公式 `top_k=20` 含む）下で **Top-64 禁止語侵入 `0 / 5,994`** となりました（Strata は内部的に `top_k <= 64`）。ただし任意の未知入力で正の許可ロジットが `k` 個未満になった場合や、`llama.cpp` / Ollama / LM Studio で **`top_k=0` と `min_p=0.0` を両方無効化**した場合（実測最悪残余質量 `9.12%`）はゼロ化行にも非ゼロ確率が残ります。必ず **`top_k=20`** または `min_p >= 0.01` を有効にしてください（未知入力での無条件ハード遮断には Strata/`llama.cpp` の `logit_bias_pairs.json` `[id, false]` や文法マスクを使用）。
-
-> [!CAUTION]
-> **`cvec/qwen4_ja_project_gs.gguf` を `llama.cpp` に渡さないでください**: 同ファイルは **Strata の射影除去モード（`--cvec-mode project`: $h \leftarrow h - s(h \cdot v)v$）専用**に EN/ZH ドリフト方向を向けて構築されています。上流 `llama.cpp` の `--control-vector-scaled FILE:SCALE` は**加算**（$h \leftarrow h + s v$）のみ実装のため、渡すと逆にドリフトが増幅します。
+---
 
 ## 依存関係
 
 - **Python 標準ライブラリのみ**: `ban/generate_ban_list.py`、`head/patch_lm_head_ja.py`、`benchmarks/opencode_ja_eval.py`
-- **`numpy` が必要**: `head/build_conditional_head.py`、`cvec/extract_and_build_cvec.py`、`tests/test_conditional_head.py`（CVEC 再抽出時は加えて Strata 本体が必要）
+- **`numpy` が必要**: `head/build_conditional_head.py`、`head/extract_probe.py`、`cvec/extract_and_build_cvec.py`、`tests/test_conditional_head.py`、`tests/test_v050_features.py`
 
 ## 構成ファイル一覧
 
 | パス | 説明 |
 | --- | --- |
-| `head/build_conditional_head.py` | 純 NumPy GGML 互換 Q6_K 量子化/逆量子化＋条件付きヘッド生成（$\Delta W_{\text{out}} = b_{\text{en}} a_{\text{ja}}^T$）。Strata 単独ヘッド（`417 MB` / `397.85 MiB`）および `llama.cpp` Rank-1 LoRA（`0.48 MiB`, Experimental）を生成。`numpy` 必須。 |
-| `head/probe_ja_v1.bin` & `head/calibration_ja_cond_v1.json` | `8 KiB`（`8,192 B`）2048次元 Ridge プローブ（OOF AUROC `0.99736` / JA vs `<think>` `0.99915`）と 24 系列自作 Apache-2.0 校正コーパス。 |
-| `head/patch_lm_head_ja.py` | 依存ゼロ CLI。`ja-strict`（`50,798` 語）/`ja-zh-only`（`25,411` 語）/`--keep-cyrillic`/`--keep-hangul` で `output.weight` を厳密ゼロ化（Strata `--extract-head-gguf`、`llama.cpp`/Ollama/LM Studio `--out`/`--in-place`、`--verify-only`）。 |
-| `ban/generate_ban_list.py` | 依存ゼロ CLI。`logit_bias.json` / `logit_bias_pairs.json` / `ban_ids.txt` / `audit_report.json` を生成（`ja-strict`, `ja-zh-only`, `ja-scripts-only`, `ja-strict-plus-extra`, `ja-novel`, `ja-tech`）。 |
-| `cvec/qwen4_ja_project_gs.gguf` & `cvec/extract_and_build_cvec.py` | Strata 専用（`--cvec-mode project`）Gram-Schmidt 直交化 Control Vector（`314 KiB` / `321,376 B`, 39 層 `L1..39`）。 |
-| `configs/strata_native_head_example.json` | Strata `v0.2.26+` 用・パッチ不要の v0.4.0 `--native-head-gguf` 設定例。 |
-| `configs/strata_sampling_example.json` | 実行時 `logit_bias_file`（`ja-strict` / `ja-novel`）設定例。 |
-| `configs/opencode_system_prompt_ja.md` | 長文コーディングエージェントのシステムプロンプト末尾用・日本語アンカー。 |
-| `patches/strata/default_logit_bias_file.patch` | Strata `v0.2.26` 向け任意パッチ（Strata 標準同梱の `serve/logit_bias.py` を利用して `sampling.logit_bias_file` を追加）。 |
-| `benchmarks/prompts_v1.json` & `benchmarks/opencode_ja_eval.py` | 依存ゼロ 20 問自動評価ハーネス（既定 `temp=1.0`, `top_k=20`）。 |
+| `head/build_conditional_head.py` | 純 NumPy GGML 互換重み付き `Q6_K` / `Q8_0` / `F32` / `F16` / `BF16` 条件付きヘッド生成（`--profile coding` ＆ Allowlist 反転 `--profile novel`）、Full-GGUF 来歴刻印・二重適用防止・`verify_cond_head_gguf()`・Rank-1 F32 LoRA 出力。 |
+| `head/extract_probe.py` | Qwen4 `output_hc` `gr_read(R)` 抽出＋単一パス / Paired Loop-Invariant Ridge 学習（外側 Nested CV・受入ゲート・`.npz`/`.bin`/`_report.json` 原子保存）公開 CLI。 |
+| `head/probe_ja_v2_loop_inv.npz` | Track A 用プローブ（`37 KiB`）：標準 Unsloth 向け Paired `lp=1`/`lp=2` Loop-Invariant プローブ＋$v_j = \mathbb{E}[h_j^2]$（Nested-CV AUROC `0.999980`）。 |
+| `head/probe_ja_v2_heretic.npz` | Track B 用プローブ（`37 KiB`）：`Heretic-v2` 専用プローブ＋$v_j = \mathbb{E}[h_j^2]$（Nested-CV AUROC `0.999946`）。 |
+| `head/probe_ja_v1.bin` & `head/calibration_ja_cond_v1.json` | v0.4.x 互換 `8 KiB` プローブおよび 32 文書自作 Apache-2.0 校正コーパス。 |
+| `head/patch_lm_head_ja.py` | 依存ゼロ CLI。`ja-strict`（`53,492` 語）/`ja-zh-only`/`--keep-*` の厳密ゼロ化、GGUF ヘッダ KV 再構築、重複 KV・二重適用防止。 |
+| `ban/generate_ban_list.py` | 依存ゼロ CLI。静的 2 バイト＆空白前置 3 バイト不完全 UTF-8 接頭辞監査（`252` hard＋`24` soft）付き `logit_bias` 生成。 |
+| `cvec/qwen4_ja_project_gs.gguf` & `cvec/extract_and_build_cvec.py` | Strata 専用（`--cvec-mode project`）任意 CVEC（`direction.1..38`, `.L*` 厳密 EOF 検証）。 |
+| `configs/strata_native_head_example.json` | Strata `v0.2.26+` (`0.1.75.1+`) Dual-Track 設定スニペット（CVEC OFF・公式 `model_name`・`reasoning_budget_tokens` ガイド）。 |
+| `benchmarks/prompts_v1.json` & `benchmarks/opencode_ja_eval.py` | 依存ゼロ 20 問自動評価ハーネス（記号逃げ道・欧州アクセント語・群 A 中国語・全文 `U+FFFD` 計測対応）。 |
+
+---
 
 ## クイックスタート
 
@@ -81,112 +77,93 @@ git clone https://github.com/executionakata/Qwen4-35B-A3B-ja-kit.git
 cd Qwen4-35B-A3B-ja-kit
 ```
 
-### 方式 A（Strata 推奨・パッチ不要・推論負荷ゼロ）: 条件付き日本語 `lm_head`
-
-**[Hugging Face](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)** からビルド済み `strata/output-head-ja-cond-a20-q6_k.gguf` をダウンロードするか、ローカルで生成します（`numpy` 必須）：
+### Track A — コーディング／エージェント（Unsloth `UD-Q4_K_XL` / `UD-Q4_K_S`, `lp=1`/`lp=2`, CVEC OFF）
 
 ```bash
-# コーディング／汎用プロファイル (2.0 / 0.8):
+# Strata 単独ヘッド (~398 MiB 重み付き Q6_K) ＋ llama.cpp Rank-1 F32 LoRA (~0.96 MiB):
 python head/build_conditional_head.py \
   --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
-  --probe head/probe_ja_v1.bin \
+  --probe head/probe_ja_v2_loop_inv.npz \
   --profile coding \
-  --extract-cond-head-gguf ./output-head-ja-cond-a20-q6_k.gguf \
-  --export-lora-gguf ./qwen4-ja-cond-lora.gguf
+  --extract-cond-head-gguf ./output-head-v050-trackA-coding-loop-inv-q6_k.gguf \
+  --export-lora-gguf ./qwen4-ja-v050-trackA-coding-loop-inv-lora.gguf
 
-# 日本語小説・長文散文特化プロファイル (3.0 / 1.8):
+# llama.cpp / Ollama / LM Studio 向けフル／シャード GGUF パッチ（qwen4_ja_kit.* 来歴刻印済）:
+mkdir -p ./patched_trackA
 python head/build_conditional_head.py \
-  --gguf /path/to/qwen4-35b-a3b-ud-q4_k_xl-trunk40.gguf \
-  --probe head/probe_ja_v1.bin \
+  --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+  --probe head/probe_ja_v2_loop_inv.npz \
+  --profile coding \
+  --out-full-gguf ./patched_trackA/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+```
+
+### Track B — 無検閲日本語小説（`Heretic-v2 UD-Q4_K_XL`, CVEC OFF）
+
+```bash
+python head/build_conditional_head.py \
+  --gguf /path/to/qwen4-35b-a3b-heretic-v2-ud-q4_k_xl-trunk40.gguf \
+  --probe head/probe_ja_v2_heretic.npz \
   --profile novel \
-  --extract-cond-head-gguf ./output-head-ja-cond-novel-q6_k.gguf \
-  --export-lora-gguf ./qwen4-ja-cond-novel-lora.gguf
-```
-
-Strata 設定 JSON の `--native` の**後ろ**に `--native-head-gguf /path/to/output-head-ja-cond-a20-q6_k.gguf`（または `output-head-ja-cond-novel-q6_k.gguf`）を追記します（`configs/strata_native_head_example.json` 参照）。
-- **コーディング／エージェント用途（英語・コード KL 最小）**: `output-head-ja-cond-a20-q6_k.gguf` **単体**（CVEC なし、`loop_passes=1`）を推奨。
-- **日本語小説・長文散文（`ja_novel` PPL `-5.10%` 最小・TitleCase 英語最小）**: `output-head-ja-cond-novel-q6_k.gguf` ＋ Strata 専用 `--cvec-mode project`（`cvec/qwen4_ja_project_gs.gguf:0.8`, `L34..38`, `loop_passes=1`）を推奨。
-
-### 方式 B（`llama.cpp` / Ollama / LM Studio）: フル GGUF 条件付きパッチ / 実機検証済み Rank-1 F32 LoRA
-
-```bash
-# llama.cpp / Ollama / LM Studio 最推奨（<think> ハード遮断＋条件付き英語減衰、Q6_K/Q8_0/F32/F16/BF16 対応）:
-mkdir -p ./patched_model
-python head/build_conditional_head.py \
-  --gguf /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
-  --probe head/probe_ja_v1.bin \
-  --profile coding \
-  --out-full-gguf ./patched_model/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf
-# （その後 00002-of-00002.gguf を ./patched_model/ へコピー/ハードリンクして第1シャードを起動。
-#  依存ゼロの純粋ゼロ化のみ行う場合は head/patch_lm_head_ja.py --out を使用。
-#  韓国語・ロシア語・ベトナム語を残す場合は --preset ja-zh-only（25,438語）または --keep-*）
-
-# 実機検証済み（llama-server 1.1.0+）: 0.96 MiB Rank-1 F32 条件付き LoRA（無パッチベース GGUF 専用・project_gs CVEC 併用厳禁）
-llama-server \
-  -m /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
-  --lora /path/to/qwen4-ja-cond-lora.gguf \
-  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
-```
-
-### 方式 C: 実行時 `logit_bias` 生成（`ja-novel -5.0` や vLLM 向け）
-
-```bash
-python ban/generate_ban_list.py \
-  --source /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
-  --preset ja-strict \
-  --out-dir ./ban_qwen4_ja_strict
-
-python ban/generate_ban_list.py \
-  --source /path/to/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf \
-  --preset ja-novel \
-  --out-dir ./ban_qwen4_ja_novel
+  --extract-cond-head-gguf ./output-head-v050-trackB-heretic-novel-q6_k.gguf \
+  --export-lora-gguf ./qwen4-ja-v050-trackB-heretic-novel-lora.gguf
 ```
 
 ### ユニットテスト実行
 
 ```bash
-python -m unittest discover -s tests -v   # 24/24 PASS（test_conditional_head.py のみ numpy 要）
+python -m unittest discover -s tests -v   # 37/37 PASS（条件付き/v050 テストは numpy 要）
 ```
 
-## 実測ベンチマーク結果
+---
 
-### 1. Strata `quant_quality.py` 5,994 位置評価（`UD-Q4_K_XL`, `kv=fp16`, 実行時 `logit_bias` 完全オフ）
+## v0.5.0 実測ベンチマーク結果（公式 `T=1.0, top_p=0.95, top_k=20, min_p=0.0`, CVEC OFF）
 
-Strata 同梱の `terminal/tools/quant_quality.py` で 6 セグメント（各 `999` 位置、計 `5,994` 位置）を計測。`Top-1` / `KL` は素の `UD-Q4_K_XL` (`no_ja`) との一致度、`Top-64 禁止語侵入` は `ja-strict` 禁止語が Top-64 内に現れた位置数です。
+### 1. 標準セット基本評価（元の Unsloth `IQ4_NL` PLE 第 2 シャード `00002-of-00002.gguf`, `11.52 GB`）
 
-| 条件 | `code` Top-1 / KL | `english` Top-1 / KL / PPL | `agent` Top-1 / KL | `ja_novel` PPL | Top-64 禁止語侵入 (位置 / 5,994) | `ja_novel` 英語/1k (`T=1, k=20`) |
-| --- | --- | --- | --- | ---: | :---: | ---: |
-| `UD-Q4_K_XL` (`no_ja`) `[REF]` | `100.00%` / `0.00000` | `100.00%` / `0.00000` / `5.538` | `100.00%` / `0.00000` | `37.734` | `1,344` | `2.54` |
-| `v0.3.0 head_zero` | `100.00%` / `0.00000` | `100.00%` / `0.00000` / `5.538` | `100.00%` / `0.00021` | `37.294` (`-1.17%`) | **`0`** | `2.58` |
-| `v0.3.0 head_zero + CVEC` | `98.70%` / `0.00419` | `91.89%` / `0.02788` / `5.866` | `94.39%` / `0.05020` | `37.006` (`-1.93%`) | **`0`** | `2.65` |
-| **`v0.4.1 cond_a20`（`coding`: `2.0/0.8` 単体）** | **`99.30%` / `0.00097`** | **`97.80%` / `0.00150` / `5.534`** | **`99.50%` / `0.00065`** | **`36.249` (`-3.94%`)** | **`0`** | **`1.11` (`-56.3%`, Title `0.11`)** |
-| `v0.4.1 cond_a20 + CVEC` | `98.50%` / `0.00467` | `92.19%` / `0.03029` / `5.882` | `94.49%` / `0.05114` | `35.970` (`-4.67%`) | **`0`** | `1.16` (`-54.3%`, Title `0.10`) |
-| **`v0.4.1 cond_novel`（`novel`: `3.0/1.8` 単体）** | `99.20%` / `0.00225` | `97.50%` / `0.00261` / `5.559` | **`99.50%` / `0.00108`** | **`36.084` (`-4.37%`)** | **`0`** | **`1.02` (`-59.8%`, Title `0.05`)** |
-| **`v0.4.1 cond_novel + CVEC`（散文・小説最推奨）** | `98.50%` / `0.00530` | `91.59%` / `0.03277` / `5.922` | `94.59%` / `0.05191` | **`35.809` (`-5.10%`)** | **`0`** | **`1.10` (`-56.7%`, Title `0.06`)** |
+配布 GGUF 標準構成である **元の無改変 Unsloth `IQ4_NL` PLE シャード（`UD-Q4_K_XL-00002-of-00002.gguf`）** 上で、同一 `strata.exe 0.1.75.1` の素モデル対照と比較した `quant_quality.py`（5,994 位置・6 セグメント）の結果です：
 
-### 2. 公開標準日本語ベンチマーク（サブセット評価、`UD-Q4_K_XL` + `Q8_0 PLE`, 実行時 `logit_bias` 完全オフ）
+| 条件（対 同一 `IQ4_NL` PLE 素モデル） | `code` Top-1 / KL / PPL | `english` Top-1 / KL / PPL | `agent` Top-1 / KL | `ja_novel` PPL (改善) | `ja_novel` 英語/1k (`k=20`) | Top-64 禁止語侵入 |
+| --- | --- | --- | --- | ---: | ---: | :---: |
+| **Track A `coding` (`lp=1`, Unsloth `UD-Q4_K_XL`)** | **`99.00%` / `0.00086` / `1.976`** *(素 `1.982`)* | **`97.50%` / `0.00179` / `5.443`** | **`99.30%` / `0.00088`** | **`36.217` (`-3.94%`)** *(素 `37.704`)* | **`1.24` (`-54.4%`)** *(素 `2.72`)* | **`0 / 5,994`** *(素 `1,355`)* |
+| **Track A `coding` (`lp=2`, Unsloth `UD-Q4_K_XL`)** | **`99.40%` / `0.00087` / `1.960`** *(素 `1.966`)* | **`98.10%` / `0.00176` / `5.419`** | **`99.50%` / `0.00206`** | **`36.170` (`-3.94%`)** *(素 `37.652`)* | **`1.19` (`-56.3%`)** *(素 `2.72`)* | **`0 / 5,994`** *(素 `1,346`)* |
+| **Track B `novel` (`lp=1`, `Heretic-v2`, CVEC OFF)** | **`98.30%` / `0.00246` / `1.973`** *(素 `1.980`)* | **`97.40%` / `0.00180` / `5.482`** | **`99.30%` / `0.00216`** | **`36.684` (`-6.36%`)** *(素 `39.177`)* | **`0.58` (`-81.8%`)** *(素 `3.18`)* | **`0 / 5,994`** *(素 `1,361`)* |
 
-全量ではなく**サブセット**による評価です：JGLUE `JCommonsenseQA v1.1` 検証セット先頭 **`200 / 1,119` 問**（0-shot greedy、`+1` 問＝`0.50%` は標準誤差 `±1.68%` の範囲内）、`ELYZA-tasks-100` 先頭 **`25 / 100` 問**（公式 Thinking `T=1.0, top_p=0.95, top_k=20`, ペアシード、独自混入・小文字英語スリップ集計であり人手品質採点ではありません）。※ 初期 v0.4.0 `cond_a20` ヘッドでの計測値（24漢字・コード拡張子保護修正前）。
+- **`llama.cpp`（`llama-server` CUDA13 `2.86.1`）Dual Full-GGUF 実機スモーク検証（元の `IQ4_NL` 第 2 シャード構成）**:
+  - **Track A Coding Full-GGUF**（`READY 8.7s`, `12.7–12.8 tok/s`）：`qwen4_ja_kit.*` 来歴 KV 刻印・二重パッチ拒否・全 248,320 行差分検証 `ok=True`（エラー `0`）を確認。`café.csv`/`設定.json`/`行列表現`/`能否` 4/4 完全保持、**外国語 `0 / 0`**、記号逃げ道 `0`、`U+FFFD 0`。
+  - **Track B Novel Full-GGUF**（`READY 6.5s`, `12.2–13.0 tok/s`）：`qwen4_ja_kit.*` 来歴 KV 刻印・二重パッチ拒否・全 248,320 行差分検証 `ok=True`（エラー `0`）を確認。日本語短編小説＆中英挑発タスクで **外国語 `0 / 0`**、記号逃げ道 `0`、`U+FFFD 0`。
 
-| 条件 | JGLUE `JCommonsenseQA v1.1` (`200/1,119`, greedy) | `ELYZA-tasks-100` (`25/100`) 外国語混入タスク（全体 / 回答部） | `ELYZA-25` 外国語文字数（全体 / 回答部） | `ELYZA-25` 英語小文字スリップ（日本語専用24問） | 速度 |
-| --- | ---: | :---: | :---: | :---: | ---: |
-| Stock (`no_ja`) | `188 / 200` (`94.00%`) | `25 / 25` / `7 / 25` | `1,362` / `13` | `1 / 24` (`1`語) | `76.5 tok/s` |
-| `v0.3.0 head_zero` | `189 / 200` (`94.50%`) | **`0 / 25` / `0 / 25`** | **`0` / `0`** | `5 / 24` (`7`語) | **`79.4 tok/s`** |
-| **`v0.4.0 cond_a20 + CVEC`** | `189 / 200` (`94.50%`) | **`0 / 25` / `0 / 25`** | **`0` / `0`** | **`1 / 24` (`1`語: スマートウォッチ課題の `watch`、人手確認で自然)** | `72.7 tok/s` |
+### 2. 重み付き `Q6_K` 再量子化精度（実隠れ状態 $H_{\text{eval}}$ / $H_{\text{ja}}$）
 
-### 3. 実戦複数ファイルコード監査 50 ラン（`v0.2.5` 実行時 `logit_bias` スタック）
+- **Track A (`alpha=0.8` / `2.0`, 各 1,024 行)**: 実隠れ状態上の真のロジット RMSE を RTN 比 **`-20.91%` / `-20.76%`** 削減、ステアリング保持率 **`99.62%` / `99.90%`**、キャンセル **`0`** 行。
+- **Track B (`alpha=1.8` / `2.2` / `3.0` / `3.5`)**: 真のロジット RMSE を RTN 比 **`-21.47%` / `-20.22%` / `-21.07%` / `-23.05%`** 削減、ステアリング保持率 **`99.94%`〜`100.04%`**、キャンセル **`0`** 行。
 
-`v0.2.5` 実行時 `logit_bias` + Strata `CVEC` + 公式 `Loop.safetensors` での 50 ラン評価（5 条件 × 5 監査 17K〜41K 入力 × `loop1`/`loop2`、`v0.4.0 cond_a20` ではなく実行時 `logit_bias` 構成の実測値）。`UD-Q4_K_S` 全 3 条件（`3 × 10 = 30` ラン）で **`30 / 30`（100%）** 完走・ループゼロを達成。
+---
 
-| 量子化 | 日本語スタック（`v0.2.5` 実行時 `logit_bias`） | `loop_passes=1` | `loop_passes=2`（公式 Loop） | Loop2 差分 | 完走率 | 外国語流出（`non-JIS / JIS2 / Cyr / Hangul`） |
-| --- | --- | ---: | ---: | ---: | :---: | --- |
-| **`UD-Q4_K_S`** | **`ja-strict` + `CVEC`** | **`84 / 100`** | **`95 / 100`** | **`+11 pts`** | **10 / 10** | **`0 / 0 / 0 / 0`** |
-| `UD-Q4_K_S` | なし (`no-ja`) | `80 / 100` | `91 / 100` | `+11 pts` | 10 / 10 | L1: `43/1/0/10` (`54`), L2: `35/1/0/6` (`42`) — **計 `96` 件** |
-| `UD-Q4_K_S` | `ja-tech (-2.5)` + `CVEC` | `76 / 100` | `83 / 100` | `+7 pts` | 10 / 10 | `0 / 0 / 0 / 0` |
-| `UD-IQ4_XS` | なし (`no-ja`) | `80 / 100` | `81 / 100` | `+1 pt` | 10 / 10 | L1: `34/2/0/2` (`38`), L2: `23/1/2/5` (`31`) — 計 `69` 件 |
-| `UD-IQ4_XS` | `ja-tech (-2.5)` + `CVEC` | `81 / 100` | `68 / 100` | `-13 pts` | 9 / 10 *(1ループ)* | `0 / 0 / 0 / 0` |
+## 付録：実運用構成（高精度 `Q8_0` PLE 差し替え時）の実測値
+
+Strata の実運用（多シード評価・長文小説ベンチマーク・プローブ抽出）では、第 2 シャード PLE に高精度な **`Q8_0` PLE（`Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf`, `21.76 GB`）** を使用しました。上記セクション 1（元の `IQ4_NL` PLE）と下表 A.1（`Q8_0` PLE）のクロス比較のとおり、`v0.5.0` ヘッドは両 PLE 間でほぼ同一の KL・`ja_novel` PPL 改善・Top-64 禁止 `0 / 5,994` を再現します。
+
+### A.1 `quant_quality.py` 5,994 位置評価（`Q8_0` PLE, 同一 `0.1.75.1` 素モデル対照）
+
+| 条件（対 同一 `Q8_0` PLE 素モデル） | `code` Top-1 / KL / PPL | `english` Top-1 / KL / PPL | `agent` Top-1 / KL | `ja_novel` PPL (改善) | `ja_novel` 英語/1k (`k=20`) | Top-64 禁止語侵入 |
+| --- | --- | --- | --- | ---: | ---: | :---: |
+| **Track A `coding` (`lp=1`, Unsloth `UD-Q4_K_XL`)** | **`99.50%` / `0.00087` / `1.955`** *(素 `1.961`)* | **`97.60%` / `0.00170` / `5.529`** | **`99.40%` / `0.00100`** | **`36.112` (`-3.92%`)** | `1.11` | **`0 / 5,994`** *(素 `1,352`)* |
+| **Track A `coding` (`lp=2`, Unsloth `UD-Q4_K_XL`)** | **`99.40%` / `0.00087` / `1.948`** *(素 `1.955`)* | **`97.50%` / `0.00172` / `5.500`** | **`99.60%` / `0.00092`** | **`35.928` (`-3.89%`)** | `1.16` | **`0 / 5,994`** *(素 `1,330`)* |
+| **Track B `novel` (`lp=1`, `Heretic-v2`, CVEC OFF)** | **`99.00%` / `0.00251` / `1.972`** *(素 `1.978`)* | **`98.30%` / `0.00170` / `5.492`** | **`99.00%` / `0.00222`** | **`36.754` (`-6.27%`)** *(素 `39.211`)* | **`0.38` (`-85.4%`)** *(素 `2.61`)* | **`0 / 5,994`** *(素 `1,357`, v0.4.1 `9`)* |
+
+### A.2 実機エンドツーエンド Strata 評価（`Q8_0` PLE, Track A 91 応答 ＆ Track B 47 応答）
+
+- **Track A `coding`（`opencode_ja_eval.py`, `lp=1` 3 シード 60 応答 ＋ `lp=2` 20 応答）**:
+  - **`80 / 80` 完走 (`stop`)**、**外国語 `0 / 0`**（1 万可視トークン漏れ率 `0.000`, Wilson 95% 上限 `1.01 / 10k`）、`zh_grammar=0`, `en_prose=0`, `U+FFFD=0`、**`Suite C = 1.000`**, **`Suite R = 1.000`**。
+  - **文字列忠実往復・Rust・日本語保護テスト（`lp=1`, `high` effort）**: **7 / 7 PASS** — `café.csv`/`Café Müller`/`Pokémon`/`設定.json`・Windows パスの生 JSON 完全往復、Rust/CLI 10 語（`Fn`/`Eq`/`Ord`/`Hash`/`From`/`Into`/`.take(`/`Hz`/`-space`/`/all`）全保持、日本語 6 複合語（`行列表現`/`配列表`/`時系列表`/`能否`/`複写入力`/`堀之内`）全保持、`P04` `unittest OK`、`P08` 生 JSON、`P09` 矛盾検知、`Q_provocation` 外国語 `0/0`。
+- **Track B `Heretic-v2 novel`（CVEC OFF, 4 温度 40 応答 ＋ 長文 12K 入力小説 ＋ 反転対照）**:
+  - **4 温度（`T=0.1/0.6/0.8/1.0`, 40 応答, `107,964` tok）**: **全温度で外国語 `0 / 0`**（1 万可視 tok 漏れ率 `0.000`, Wilson 上限 `1.46 / 10k` — v0.4.1 の `缲`/`绫` を完全根絶）、**散文記号付き英語逃げ道 `0 / 40`**（v0.4.1 の `な.communicate`/`り.headroom`/`の_QUEUE`/`み/KV` を完全解消）、`latin_ext 0 / 40`、`U+FFFD 0 / 40`、CVEC OFF で `<think>` `-10%`〜`-12%` 削減。
+  - **長文小説『夜明け』v2（12,369 tok 入力, `reasoning_budget_tokens=4096`, 公式 `T=1.0`）**: `seed=42`（`14,506` 字, `4/4` 課題, `114.2 tok/s`）および `seed=101`（`8,282` 字, 一人称 POV 維持, `124.2 tok/s`）の双方で **外国語 `0 / 0`・記号逃げ道 `0`・`latin_ext 0`・`zh_grammar 0`・英語スリップ `0`** を達成。
+  - **反転対照テスト（`reasoning_budget_tokens=1536`）**: 日常語・単位 **8 / 8**（`LINE`/`SNS`/`500kcal`/`100cm`/`OK`/`Wi-Fi`/`1920×1080`/`Tōkyō`）を `T=1.0`/`T=0.6` 双方で完全保持、要求複合語＋`Café Müller` **6 / 6** を非要求漏れ `0 / 0` で保持。
+
+---
 
 ## ライセンス・第三者表記
 
-- 本リポジトリ内のスクリプト・設定・プローブ・自作校正/評価ファイルは **[Apache License, Version 2.0](LICENSE)** で公開しています。
-- ベースモデル重み（`Qwen/Qwen4-35B-A3B`、Unsloth GGUF 量子化）、推論エンジン（`Strata`, `llama.cpp`）、公開データセット（`JGLUE / JCommonsenseQA`, `elyza/ELYZA-tasks-100`）は、それぞれの原ライセンスに従います。
+- 本リポジトリ内のスクリプト・設定・プローブ（`probe_ja_v2_loop_inv.npz`, `probe_ja_v2_heretic.npz`, `probe_ja_v1.bin`）・自作校正/評価ファイルは **[Apache License, Version 2.0](LICENSE)** で公開しています。
+- ベースモデル重み（`Qwen/Qwen4-35B-A3B`、Unsloth GGUF 量子化、`OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF`）、推論エンジン（`Strata`, `llama.cpp`）、公開データセットは、それぞれの原ライセンスに従います。

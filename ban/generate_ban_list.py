@@ -156,14 +156,14 @@ STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "后台",
     "后果",
     "售后",
-    # Simplified '几' for '幾' multi-char compounds (single '几' kept unbanned for 几帳/几帳面)
+    # Simplified '几' for '幾' multi-char compounds (single '几' kept unbanned for 几帳/几帳面;
+    # '几何' removed in v0.5.0 to protect rare Japanese 'いくばく' spelling)
     "几乎",
     "几乎是",
     "几乎没有",
     "几乎所有",
     "以下几",
     "以下几点",
-    "几何",
     "几率",
     "的几率",
     "几天",
@@ -214,6 +214,39 @@ STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "尤其是",
     "尤其是在",
     "尤其在",
+    # v0.5.0 clean-room audited multi-character Chinese-only JIS-kanji compounds (zero JA/BPE collision;
+    # excludes bare '列表' [BPE-collides in 行列表現/配列表/時系列表], '能否' [JA dict のうひ], '写入', '几何',
+    # '之内'/'之上'/'之下'/'之外'/'之中' for JA names/places, and bare '如何'/'是否'/'功能'):
+    "做法",
+    "的做法",
+    "返回列表",
+    "列表中",
+    "文件名",
+    "那里",
+    "包里",
+    "跌破",
+    "机会",
+    "的机会",
+    "有机会",
+    "投资机会",
+    "还有机会",
+    "想象",
+    "想象力",
+    "想象的",
+    "想象中的",
+    "想象中",
+    "的功能",
+    "功能的",
+    "等功能",
+    "功能和",
+    "是否有",
+    "你是否",
+    "是否存在",
+    "是否能",
+    "是否符合",
+    "是否可以",
+    "是否会",
+    "是否需要",
 )
 
 
@@ -595,24 +628,122 @@ def load_vocab_entries(source: Path) -> Tuple[List[Tuple[int, str, object]], int
     return entries, special_start
 
 
+def decode_token_raw_bytes(tok_str: str, decode_mode: object, u2b: Dict[str, int]) -> bytes | None:
+    """Return raw UTF-8/byte sequence for a vocabulary token, or None for unmappable literals."""
+    if decode_mode is True or decode_mode == "gpt2":
+        try:
+            return bytes(u2b[c] for c in tok_str)
+        except KeyError:
+            return None
+    try:
+        if decode_mode == "metaspace":
+            return tok_str.replace("\u2581", " ").encode("utf-8")
+        return tok_str.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+
 def decode_token_text(tok_str: str, decode_mode: object, u2b: Dict[str, int]) -> Tuple[str | None, int]:
     """Decode a vocabulary token string into UTF-8 text.
     Returns (decoded_text_or_None_if_incomplete_utf8, byte_len).
     """
-    if decode_mode is True or decode_mode == "gpt2":
-        try:
-            raw = bytes(u2b[c] for c in tok_str)
-        except KeyError:
-            # Special token literal like <|endoftext|> or [PAD...]
-            return None, 0
-    elif decode_mode == "metaspace":
-        raw = tok_str.replace("\u2581", " ").encode("utf-8")
-    else:
-        raw = tok_str.encode("utf-8")
+    raw = decode_token_raw_bytes(tok_str, decode_mode, u2b)
+    if raw is None:
+        return None, 0
     try:
         return raw.decode("utf-8"), len(raw)
     except UnicodeDecodeError:
         return None, len(raw)
+
+
+def classify_incomplete_utf8_2byte_prefixes(
+    entries: Iterable[Tuple[int, str, object]],
+    *,
+    special_start: int,
+    special_ids: Set[int] | None = None,
+    categories: Set[str],
+    allow_tokens: Set[str] | None = None,
+    include_jis2004: bool = False,
+) -> Tuple[Dict[int, str], Dict[int, str]]:
+    """Audit 2-byte incomplete UTF-8 lead+continuation prefix tokens [b0, b1]
+    (0xE0 <= b0 <= 0xEF, 0x80 <= b1 <= 0xBF) in GPT-2 byte-BPE vocabularies by exhaustively
+    checking all 64 reachable 3-byte UTF-8 completions (b2 in 0x80..0xBF):
+
+      - hard_ban_prefixes:
+          (a) 100% of valid reachable codepoints belong to `categories` and none are in `allow_tokens`
+              (e.g. 0xE7 0xBB -> U+7EC0..U+7EFF Simplified Chinese radical 纟 block, 64/64 non-JIS), OR
+          (b) >=75% of valid reachable codepoints belong to `categories` AND every single remaining
+              non-banned/allowed reachable char already exists in the vocabulary as a non-banned
+              complete 1-char token (e.g. 0xE7 0xBC -> 61/64 non-JIS; all 3 allowed chars 缶/缸/缺 standalone).
+      - high_ban_soft_prefixes (for optional novel conditional damping):
+          Remaining 2-byte prefixes where >=54/64 valid completions belong to `categories`
+          (e.g. 0xE8 0xB0 -> 61/64 non-JIS, blocks byte-fallback 谏 while preserving rare JIS fallback).
+
+    Note: Only applies to GPT-2 byte-level BPE tokens where incomplete 2-byte UTF-8 sequences exist;
+    metaspace/SentencePiece tokenizers do not emit raw incomplete UTF-8 2-byte strings.
+    Returns (hard_ban_prefixes: {tid: hex_str}, high_ban_soft_prefixes: {tid: hex_str}).
+    """
+    u2b = unicode_to_bytes_map()
+    explicit_special = special_ids or set()
+    allow_set = allow_tokens or set()
+    entries_list = list(entries)
+
+    complete_single_chars: Set[str] = set()
+    for tid, tok_str, decode_mode in entries_list:
+        if tid >= special_start or tid in explicit_special:
+            continue
+        txt, _ = decode_token_text(tok_str, decode_mode, u2b)
+        if txt is not None and len(txt) == 1:
+            if txt in allow_set or classify_char(txt, include_jis2004=include_jis2004) not in categories:
+                complete_single_chars.add(txt)
+
+    hard_prefixes: Dict[int, str] = {}
+    soft_prefixes: Dict[int, str] = {}
+    for tid, tok_str, decode_mode in entries_list:
+        if tid >= special_start or tid in explicit_special:
+            continue
+        txt, blen = decode_token_text(tok_str, decode_mode, u2b)
+        if txt is not None or blen not in (2, 3):
+            continue
+        raw = decode_token_raw_bytes(tok_str, decode_mode, u2b)
+        if raw is None or len(raw) != blen:
+            continue
+        # Handle bare 2-byte incomplete UTF-8 prefix [b0, b1] AND space-prefixed [0x20, b0, b1]
+        if blen == 2:
+            b0, b1 = raw[0], raw[1]
+            prefix_tag = "utf8_2b"
+        elif blen == 3 and raw[0] == 0x20:
+            b0, b1 = raw[1], raw[2]
+            prefix_tag = "utf8_sp2b"
+        else:
+            continue
+        if not (0xE0 <= b0 <= 0xEF and 0x80 <= b1 <= 0xBF):
+            continue
+        valid_total = 0
+        banned_n = 0
+        allowed_missing = 0
+        for b2 in range(0x80, 0xC0):
+            cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            if cp < 0x0800 or (0xD800 <= cp <= 0xDFFF):
+                continue
+            valid_total += 1
+            ch = chr(cp)
+            is_banned = (ch not in allow_set) and (classify_char(ch, include_jis2004=include_jis2004) in categories)
+            if is_banned:
+                banned_n += 1
+            elif ch not in complete_single_chars:
+                allowed_missing += 1
+        if valid_total == 0:
+            continue
+        hex_label = f"{prefix_tag}:{raw.hex()}"
+        if banned_n == valid_total:
+            hard_prefixes[tid] = hex_label
+        elif banned_n * 4 >= valid_total * 3 and allowed_missing == 0 and valid_total > banned_n:
+            hard_prefixes[tid] = hex_label
+        elif banned_n >= 54 and valid_total == 64:
+            soft_prefixes[tid] = hex_label
+
+    return hard_prefixes, soft_prefixes
 
 
 # Multi-letter ASCII prose token matcher for the optional `ja-novel` soft-penalty preset.
@@ -785,11 +916,13 @@ def build_ban_plan(
     include_jis2004: bool = False,
     soft_en_prose: bool = False,
     protect_tech_code: bool = False,
+    ban_incomplete_utf8_prefixes: bool = True,
 ) -> Dict[str, object]:
     """Classify vocabulary entries and build a strictly audited ban plan."""
     u2b = unicode_to_bytes_map()
     allow_tokens = allow_tokens or set()
     explicit_special = special_ids or set()
+    entries_list = list(entries)
 
     by_category: Dict[str, List[Tuple[int, str]]] = {
         "non_jis_han": [],
@@ -801,11 +934,24 @@ def build_ban_plan(
         "thai": [],
         "devanagari": [],
         "zh_exact_phrases": [],
+        "incomplete_utf8_banned_prefix": [],
         "en_prose_soft": [],
     }
     unknown_cats = set(categories) - set(by_category.keys())
     if unknown_cats:
         raise ValueError(f"Unknown ban categories: {sorted(unknown_cats)}")
+
+    hard_utf8_prefixes: Dict[int, str] = {}
+    if ban_incomplete_utf8_prefixes:
+        hard_utf8_prefixes, _ = classify_incomplete_utf8_2byte_prefixes(
+            entries_list,
+            special_start=special_start,
+            special_ids=explicit_special,
+            categories=categories,
+            allow_tokens=allow_tokens,
+            include_jis2004=include_jis2004,
+        )
+
     protected_special = 0
     protected_incomplete_utf8 = 0
     protected_single_byte = 0
@@ -814,14 +960,18 @@ def build_ban_plan(
     banned_ids: Set[int] = set()
     soft_en_ids: Set[int] = set()
 
-    for tid, tok_str, decode_mode in entries:
+    for tid, tok_str, decode_mode in entries_list:
         total_vocab += 1
         if tid >= special_start or tid in explicit_special:
             protected_special += 1
             continue
         text, byte_len = decode_token_text(tok_str, decode_mode, u2b)
         if text is None:
-            protected_incomplete_utf8 += 1
+            if tid in hard_utf8_prefixes:
+                banned_ids.add(tid)
+                by_category["incomplete_utf8_banned_prefix"].append((tid, hard_utf8_prefixes[tid]))
+            else:
+                protected_incomplete_utf8 += 1
             continue
         if byte_len <= 1:
             protected_single_byte += 1
@@ -836,7 +986,7 @@ def build_ban_plan(
                 matched_cats.add(c)
 
         if "zh_exact_phrases" in categories and (
-            text in zh_exact_phrases or text.strip(" \t") in zh_exact_phrases
+            text in zh_exact_phrases or text.strip(" \t\r\n") in zh_exact_phrases
         ):
             matched_cats.add("zh_exact_phrases")
 
@@ -972,6 +1122,11 @@ def main() -> None:
     ap.add_argument("--keep-cyrillic", action="store_true", help="Do not ban Cyrillic tokens (Russian/Ukrainian/etc.)")
     ap.add_argument("--keep-hangul", action="store_true", help="Do not ban Hangul tokens (Korean)")
     ap.add_argument("--keep-vietnamese", action="store_true", help="Do not ban Vietnamese toned/horn vowel tokens")
+    ap.add_argument(
+        "--keep-incomplete-utf8-prefixes",
+        action="store_true",
+        help="Do not statically ban 2-byte incomplete UTF-8 prefixes whose completions are 100%% banned (or already covered by complete single-char tokens)",
+    )
     ap.add_argument("--special-start", type=int, default=None, help="Override first special token ID to protect")
     ap.add_argument("--bias", type=float, default=-100.0, help="Hard ban logit bias value (default: -100.0)")
     ap.add_argument(
@@ -1033,6 +1188,7 @@ def main() -> None:
         include_jis2004=args.protect_jis2004,
         soft_en_prose=soft_en_prose,
         protect_tech_code=protect_tech_code,
+        ban_incomplete_utf8_prefixes=not args.keep_incomplete_utf8_prefixes,
     )
     paths = write_outputs(plan, args.out_dir, bias_value=args.bias, soft_en_bias=resolved_soft_bias)
     print(json.dumps({

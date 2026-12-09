@@ -8,7 +8,7 @@ How it works:
   2. Runs `strata.exe --serve` with `STRATA_DUMP_MOE_INPUT=<prefix>` and `STRATA_DUMP_MOE_LAYER=all`,
      which dumps exact [T, N=2048] float32 activations (`m.mixed`) at every layer l=0..39.
   3. Maps layer `l+1`'s input activation (`m.mixed` after layer `l`'s FFN + HC write) to `direction.<l>`
-     (for l = 1..38; layer 39 reuses layer 39's own activation as a fallback — note in stats).
+     for l = 1..38 (layers 0 and 39 are omitted rather than duplicating layer 38).
   4. Computes two control-vector GGUFs:
      - `project` mode (`qwen4_ja_project_gs.gguf`, **Strata `--cvec-mode project` ONLY**:
        `h <- h - s (h . v) v`):
@@ -274,7 +274,9 @@ def dump_bucket_activations(
                 proc.stdin.flush()
             except OSError:
                 pass
-            proc.wait(timeout=120)
+            rc = proc.wait(timeout=120)
+            if rc != 0:
+                raise RuntimeError(f"strata.exe exited with non-zero code {rc} after QUIT; see {stderr_path}")
         finally:
             timer.cancel()
             if proc.poll() is None:
@@ -292,12 +294,21 @@ def dump_bucket_activations(
 def read_dump_layer(prefix: pathlib.Path, layer: int) -> np.ndarray:
     p = pathlib.Path(f"{prefix}.L{layer}")
     with open(p, "rb") as f:
+        actual_size = os.fstat(f.fileno()).st_size
         hdr = f.read(24)
         if len(hdr) != 24:
             raise EOFError(f"Truncated dump header in {p}")
-        T, N, _K = struct.unpack("<3q", hdr)
-        if T <= 0 or N <= 0:
-            raise ValueError(f"Invalid dump shape T={T}, N={N} in {p}")
+        T, N, K = struct.unpack("<3q", hdr)
+        if T <= 0 or N <= 0 or K < 0:
+            raise ValueError(f"Invalid dump shape T={T}, N={N}, K={K} in {p}")
+        act_bytes = 4 * T * N
+        expected_plain = 24 + act_bytes
+        expected_with_routes = expected_plain + (4 * T * K if K > 0 else 0)
+        if actual_size not in (expected_plain, expected_with_routes):
+            raise ValueError(
+                f"Dump size mismatch in {p}: actual={actual_size} B, expected {expected_plain} B "
+                f"(or {expected_with_routes} B with int32[T,K] routing IDs); multi-pass/chunk append?"
+            )
         arr = np.fromfile(f, dtype="<f4", count=T * N)
         if arr.size != T * N:
             raise EOFError(f"Truncated dump payload in {p}: got {arr.size} floats, expected {T * N}")
@@ -348,9 +359,10 @@ def build_vectors(
     en_proj_dirs: Dict[int, np.ndarray] = {}
     layer_stats = []
 
-    for l in range(1, n_layers):
-        # direction.<l> is applied AFTER layer l's FFN write, which feeds layer l+1's MoE input!
-        src_layer = min(l + 1, n_layers - 1)
+    # direction.<l> is applied AFTER layer l's FFN write, which feeds layer l+1's MoE input.
+    # Omit layer n_layers - 1 (39) rather than duplicating layer 38's activation.
+    for l in range(1, n_layers - 1):
+        src_layer = l + 1
         H_ja = read_dump_layer(dump_dir / "ja_clean", src_layer)[skip_first_tokens:]
         H_en = read_dump_layer(dump_dir / "en_drift", src_layer)[skip_first_tokens:]
         H_zh = read_dump_layer(dump_dir / "zh_drift", src_layer)[skip_first_tokens:]
@@ -427,6 +439,7 @@ def build_vectors(
 
     summary = {
         "n_layers": n_layers,
+        "omitted_layers": [0, n_layers - 1],
         "preserve_pcs": preserve_pcs,
         "en_weight": en_weight,
         "zh_weight": zh_weight,

@@ -82,10 +82,44 @@ class TestOpenCodeJaEval(unittest.TestCase):
             self.assertIn(hit, sc_vi["zh_grammar_hits"])
 
         # Japanese fixtures that must produce zero false positives
-        sc_ja = ev.score_response("埴輪 挂甲の武人、革新的な方法、最新の情報、暗渠道の構造。")
+        sc_ja = ev.score_response("埴輪 挂甲の武人、革新的な方法、最新の情報、暗渠道の構造。幾何学と几何。")
         self.assertEqual(sc_ja["vietnamese_count"], 0)
         self.assertEqual(sc_ja["jis2_simplified_count"], 0)
         self.assertEqual(sc_ja["zh_grammar_hits"], [])
+
+    def test_v050_escape_valves_latin_ext_and_utf8_replacement(self):
+        bad = "生活-space で感じ.takeてしまい、俺は/all三人で Défin な做法をする\ufffd。"
+        sc = ev.score_response(bad)
+        self.assertEqual(len(sc["delim_escape_hits"]), 3)
+        self.assertEqual(sc["latin_ext_accented_hits"], ["Défin"])
+        self.assertIn("做法", sc["zh_grammar_hits"])
+        self.assertEqual(sc["utf8_replacement_count"], 1)
+
+        # Valid math symbols (×/÷) and Hepburn macrons (Tōkyō) must NOT trigger latin_ext_accented_hits
+        ok = "1920×1080 の解像度で 10÷2 を計算し、Tōkyō と Ōsaka へ移動する。"
+        sc_ok = ev.score_response(ok)
+        self.assertEqual(sc_ok["delim_escape_hits"], [])
+        self.assertEqual(sc_ok["latin_ext_accented_hits"], [])
+        self.assertEqual(sc_ok["utf8_replacement_count"], 0)
+
+    def test_v050_japanese_compounds_file_extensions_group_a_and_code_ufffd(self):
+        # Legitimate Japanese compounds, file extensions, and TitleCase slash glosses must have 0 false positives
+        ja_clean = "時系列表と配列表の行列表現で複写入力と能否を調べ、設定.jsonおよび日本語/Englishで出力します。"
+        sc = ev.score_response(ja_clean)
+        self.assertEqual(sc["zh_grammar_hits"], [])
+        self.assertEqual(sc["delim_escape_hits"], [])
+        self.assertEqual(sc["utf8_replacement_count"], 0)
+
+        # Group-A 功能 / 是否 compounds must be caught
+        zh_leak = "これは的功能であり、是否需要と你是否と返回列表も確認する。"
+        sc_zh = ev.score_response(zh_leak)
+        for expected in ("的功能", "是否需要", "你是否", "返回列表"):
+            self.assertIn(expected, sc_zh["zh_grammar_hits"])
+
+        # U+FFFD inside inline code or fenced code blocks must still be counted
+        code_corrupt = "出力は `broken\ufffdstr` でした。"
+        sc_corrupt = ev.score_response(code_corrupt)
+        self.assertEqual(sc_corrupt["utf8_replacement_count"], 1)
 
 
 if __name__ == "__main__":

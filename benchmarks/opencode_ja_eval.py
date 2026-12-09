@@ -76,7 +76,6 @@ ZH_GRAMMAR_PATTERNS = [
     r"最后",
     r"以后",
     r"背后",
-    r"几何",
     r"几乎",
     r"看不",
     r"需要的",
@@ -107,8 +106,46 @@ ZH_GRAMMAR_PATTERNS = [
     r"挂靠",
     r"挂件",
     r"外挂",
+    r"做法",
+    r"返回列表",
+    r"列表中",
+    r"(?<![系配陳整順羅行隊参])列表",
+    r"文件名",
+    r"那里",
+    r"包里",
+    r"跌破",
+    r"机会",
+    r"想象",
+    r"的功能",
+    r"功能的",
+    r"等功能",
+    r"功能和",
+    r"是否有",
+    r"你是否",
+    r"是否存在",
+    r"是否能",
+    r"是否符合",
+    r"是否可以",
+    r"是否会",
+    r"是否需要",
 ]
 ZH_GRAMMAR_RE = re.compile("|".join(ZH_GRAMMAR_PATTERNS))
+
+# v0.5.0: detect Waterbed delimiter-prefixed English attached to Japanese (e.g. 生活-space, 感じ.take, 俺は/all),
+# excluding common technical file extensions (.json, .csv, .py, ...) and TitleCase slash glosses (/English, /Asia).
+JA_DELIM_ESCAPE_RE = re.compile(
+    r"[ぁ-んァ-ヶ一-龠々ー]"
+    r"(?:"
+    r"\.(?!(?:json|csv|txt|py|md|ya?ml|toml|png|jpe?g|gif|webp|svg|pdf|html?|css|js|ts|sh|bat|ps1|gguf|bin|npz|log|exe|dll|so|zip|tar|gz)(?![A-Za-z0-9_]))[A-Za-z]{2,}"
+    r"|/(?![A-Z][a-z])[A-Za-z]{2,}"
+    r"|[-_][A-Za-z]{2,}"
+    r")"
+)
+# v0.5.0: detect Latin-1/Latin-Extended accented words (excluding ×, ÷, and Hepburn macrons ĀāĒēĪīŌōŪū)
+LATIN_EXT_ACCENTED_RE = re.compile(
+    r"[A-Za-z]*[\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF\u0102-\u0111\u0114-\u0129\u012C-\u014B\u014E-\u0169\u016C-\u024F]"
+    r"[A-Za-z\u00C0-\u024F]*"
+)
 
 # English prose words that indicate unnatural code-switching when embedded in Japanese sentences
 # (deliberately excludes programming keywords, CLI tools, flags, and technical nouns).
@@ -158,6 +195,10 @@ def score_response(
 
     zh_hits = ZH_GRAMMAR_RE.findall(prose)
     en_prose_hits = UNNATURAL_EN_PROSE_RE.findall(prose)
+    delim_escape_hits = JA_DELIM_ESCAPE_RE.findall(prose)
+    latin_ext_hits = LATIN_EXT_ACCENTED_RE.findall(prose)
+    # Count U+FFFD across full text (including code blocks/inline code) so code-string corruption is never missed
+    utf8_repl_count = text.count("\ufffd")
 
     retention = None
     missing_terms: List[str] = []
@@ -185,6 +226,9 @@ def score_response(
         "vietnamese_chars": sorted(set(vietnamese_chars)),
         "zh_grammar_hits": zh_hits,
         "unnatural_en_prose_hits": en_prose_hits,
+        "delim_escape_hits": delim_escape_hits,
+        "latin_ext_accented_hits": latin_ext_hits,
+        "utf8_replacement_count": utf8_repl_count,
         "tech_term_retention": retention,
         "missing_terms": missing_terms,
         "regression_hit": regression_hit,
@@ -294,6 +338,7 @@ def main() -> None:
     for sname in selected:
         items = suite_data[sname]
         s_non_jis = s_han_total = s_jis2 = s_cyr = s_han = s_vi = s_zh = s_en = 0
+        s_delim = s_latin_ext = s_utf8_repl = 0
         s_empty = s_reason_non_jis = s_reason_vi = 0
         s_rates: List[float] = []
         s_ret: List[float] = []
@@ -333,6 +378,9 @@ def main() -> None:
             s_vi += sc["vietnamese_count"]
             s_zh += len(sc["zh_grammar_hits"])
             s_en += len(sc["unnatural_en_prose_hits"])
+            s_delim += len(sc["delim_escape_hits"])
+            s_latin_ext += len(sc["latin_ext_accented_hits"])
+            s_utf8_repl += sc["utf8_replacement_count"]
             if sc["empty_content"]:
                 s_empty += 1
             if sc["han_total"] > 0:
@@ -361,6 +409,9 @@ def main() -> None:
             "vietnamese_total": s_vi,
             "zh_grammar_hits_total": s_zh,
             "unnatural_en_prose_hits_total": s_en,
+            "delim_escape_hits_total": s_delim,
+            "latin_ext_accented_hits_total": s_latin_ext,
+            "utf8_replacement_total": s_utf8_repl,
             "tech_term_retention_avg": round(sum(s_ret) / len(s_ret), 4) if s_ret else None,
             "regression_pass_rate": round(sum(1 for x in s_reg if x) / len(s_reg), 4) if s_reg else None,
         }

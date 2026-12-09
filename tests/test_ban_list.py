@@ -78,7 +78,7 @@ class TestBanListGenerator(unittest.TestCase):
             (28, enc("而非"), True),  # ZH-only conjunction; must be banned
             (29, enc("最后"), True),  # ZH simplified 后 for 後; must be banned
             (30, enc("最後"), True),  # valid JA word; must NEVER be banned
-            (31, enc("几何"), True),  # ZH simplified 几 for 幾; must be banned
+            (31, enc("几乎"), True),  # ZH simplified 几 for 幾; must be banned
             (32, enc("几"), True),     # single-char 几 needed for 几帳面; must NEVER be banned
             (33, enc("几帳面"), True),  # valid JA word; must NEVER be banned
             (34, enc("需要的"), True),  # ZH-only modifier; must be banned
@@ -87,6 +87,7 @@ class TestBanListGenerator(unittest.TestCase):
             (37, enc("破坏"), True),  # ZH simplified 坏 for 壊; must be banned
             (38, enc("破壊"), True),  # valid JA word; must NEVER be banned
             (39, enc("高坏"), True),  # valid JA historical noun using 坏; must NEVER be banned
+            (40, enc("几何"), True),  # v0.5.0: protected for archaic JA いくばく; must NEVER be banned
             (248044, "<|endoftext|>", True),
             (248304, "[PAD248304]", True),
         ]
@@ -98,8 +99,8 @@ class TestBanListGenerator(unittest.TestCase):
         )
         banned = set(plan["banned_ids"])
         self.assertEqual(banned, {2, 3, 9, 10, 13, 16, 19, 20, 21, 22, 25, 27, 28, 29, 31, 34, 37})
-        # Protected tokens (including 痛点=14 and 想到=15) must never be banned
-        for safe_id in (0, 1, 4, 5, 6, 7, 8, 11, 12, 14, 15, 17, 18, 23, 24, 26, 30, 32, 33, 35, 36, 38, 39, 248044, 248304):
+        # Protected tokens (including 痛点=14, 想到=15, and 几何=40) must never be banned
+        for safe_id in (0, 1, 4, 5, 6, 7, 8, 11, 12, 14, 15, 17, 18, 23, 24, 26, 30, 32, 33, 35, 36, 38, 39, 40, 248044, 248304):
             self.assertNotIn(safe_id, banned)
 
     def test_write_outputs_roundtrip(self):
