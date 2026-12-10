@@ -1,6 +1,11 @@
 # Qwen4-35B-A3B-ja-kit v0.5.0（日本語ガイド）
 
-[English README](README.md) · **[ビルド済み成果物（Hugging Face: `executionakata/Qwen4-35B-A3B-ja-kit`）](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)**
+[English README](README.md)
+
+> **Hugging Face 公開配布物（ビルド済み成果物 ＆ そのまま動かせる Full-GGUF）**:
+> - **軽量アーティファクト一式（Strata 単独ヘッド / ~1 MB LoRA / `.npz` プローブ / BAN 表 / スクリプト）**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
+> - **Track A — コーディング・推論向け Full-GGUF（標準版 9 量子化 `UD-Q4_K_S`〜`UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
+> - **Track B — 無検閲日本語チャット・創作向け Full-GGUF（`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
 **Qwen4-35B-A3B**（標準 Unsloth 版および無検閲 `Heretic-v2` 版）において、**ベースモデルの再学習なし**で外国語混入・UTF-8 バイトフォールバック簡体字・不自然な英単語/欧州語混入を抑止し、日本語推論・コーディング・長編小説品質を引き上げるオープンソース（**Apache-2.0**）ツールキットです。**Strata**（`0.1.75.1` 実機検証済）・**`llama.cpp`**（Rank-1 F32 LoRA および `--out-full-gguf` 条件付きパッチ実機検証済）・**Ollama / LM Studio**（フル GGUF パッチ）・**vLLM / OpenAI 互換サーバー**（実行時 `logit_bias`）に対応します。
 
