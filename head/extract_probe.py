@@ -58,10 +58,54 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _dequantize_q4_k_rows(raw_mat: np.ndarray, ne0: int) -> np.ndarray:
+    """Exact GGML dequantize_row_q4_K (256 floats / 144 bytes per super-block)."""
+    if ne0 <= 0 or (ne0 % 256) != 0:
+        raise ValueError(f"Q4_K requires ne0 to be a positive multiple of 256, got {ne0}")
+    n_rows = raw_mat.shape[0]
+    n_blks = ne0 // 256
+    expected_row_bytes = n_blks * 144
+    if raw_mat.ndim != 2 or raw_mat.shape[1] != expected_row_bytes:
+        raise ValueError(f"Q4_K raw_mat shape {raw_mat.shape} does not match expected ({n_rows}, {expected_row_bytes})")
+    blks = raw_mat.reshape(n_rows * n_blks, 144)
+    d = blks[:, 0:2].copy().view(np.float16).astype(np.float32)       # (B, 1)
+    dmin = blks[:, 2:4].copy().view(np.float16).astype(np.float32)    # (B, 1)
+    if not (np.isfinite(d).all() and np.isfinite(dmin).all()):
+        raise ValueError("Non-finite super-block scales (NaN/Inf) detected in Q4_K tensor")
+    sc = blks[:, 4:16]                                                # (B, 12) uint8
+    qs = blks[:, 16:144]                                              # (B, 128) uint8
+
+    out = np.empty((n_rows * n_blks, 256), dtype=np.float32)
+    for j in range(4):
+        i0, i1 = 2 * j, 2 * j + 1
+        if i0 < 4:
+            sc0 = (sc[:, i0] & 63).astype(np.float32)[:, None]
+            m0 = (sc[:, i0 + 4] & 63).astype(np.float32)[:, None]
+            sc1 = (sc[:, i1] & 63).astype(np.float32)[:, None]
+            m1 = (sc[:, i1 + 4] & 63).astype(np.float32)[:, None]
+        else:
+            sc0 = ((sc[:, i0 + 4] & 0x0F) | ((sc[:, i0 - 4] >> 6) << 4)).astype(np.float32)[:, None]
+            m0 = ((sc[:, i0 + 4] >> 4) | ((sc[:, i0] >> 6) << 4)).astype(np.float32)[:, None]
+            sc1 = ((sc[:, i1 + 4] & 0x0F) | ((sc[:, i1 - 4] >> 6) << 4)).astype(np.float32)[:, None]
+            m1 = ((sc[:, i1 + 4] >> 4) | ((sc[:, i1] >> 6) << 4)).astype(np.float32)[:, None]
+        q_chunk = qs[:, 32 * j : 32 * (j + 1)]
+        out[:, 64 * j : 64 * j + 32] = (d * sc0) * (q_chunk & 0x0F).astype(np.float32) - (dmin * m0)
+        out[:, 64 * j + 32 : 64 * j + 64] = (d * sc1) * (q_chunk >> 4).astype(np.float32) - (dmin * m1)
+    if not np.isfinite(out).all():
+        raise ValueError("Non-finite values (NaN/Inf) decoded from Q4_K tensor")
+    return out.reshape(n_rows, ne0)
+
+
+def load_gguf_tensor_f32_rows(raw_mat: np.ndarray, type_name: str, ne0: int) -> np.ndarray:
+    if type_name == "Q4_K":
+        return _dequantize_q4_k_rows(raw_mat, ne0)
+    return bch._dequantize_rows(raw_mat, type_name, ne0)
+
+
 def load_gguf_tensor_f32(gguf_path: Path, tensor_name: str) -> np.ndarray:
     """Load any 1D or 2D tensor from a GGUF v2/v3 file into float32 (pure Python + NumPy).
-    Supports F32, F16, BF16, Q8_0, and Q6_K. Returns shape `(ne0,)` for 1D or `(ne1, ne0)` for 2D.
-    Fail-closed on invalid alignment, duplicate tensor names, out-of-bounds offsets, or bad ndims.
+    Supports F32, F16, BF16, Q8_0, Q6_K, and Q4_K. Returns shape `(ne0,)` for 1D or `(ne1, ne0)` for 2D.
+    Fail-closed on invalid alignment, duplicate tensor names, out-of-bounds offsets, bad ndims, or non-finite values.
     """
     file_size = gguf_path.stat().st_size
     with gguf_path.open("rb") as f:
@@ -131,7 +175,7 @@ def load_gguf_tensor_f32(gguf_path: Path, tensor_name: str) -> np.ndarray:
         raw = plh._read_exact(f, total_bytes)
 
     raw_mat = np.frombuffer(raw, dtype=np.uint8).reshape(ne1, row_bytes)
-    arr = bch._dequantize_rows(raw_mat, type_name, ne0)
+    arr = load_gguf_tensor_f32_rows(raw_mat, type_name, ne0)
     return arr.reshape(ne0) if len(dims) == 1 else arr.reshape(ne1, ne0)
 
 

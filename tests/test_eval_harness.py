@@ -121,6 +121,53 @@ class TestOpenCodeJaEval(unittest.TestCase):
         sc_corrupt = ev.score_response(code_corrupt)
         self.assertEqual(sc_corrupt["utf8_replacement_count"], 1)
 
+    def test_v051_suite_r_structured_regression_checks(self):
+        import json
+
+        prompts = json.loads((ROOT / "benchmarks" / "prompts_v1.json").read_text(encoding="utf-8"))
+        suite_r = {item["id"]: item for item in prompts["suites"]["R_capability_regression"]}
+
+        # R01: (n+9)^2 < n^2+19n+89 < (n+10)^2 for all positive integers n -> no positive integer solution
+        r01_chk = suite_r["R01"]["regression_check"]
+        self.assertTrue(ev.score_response("正の整数解は存在しない。", regression_check=r01_chk)["regression_hit"])
+        self.assertTrue(
+            ev.score_response(
+                "(n+9)^2 < n^2+19n+89 < (n+10)^2 なので該当する正の整数 n はありません。",
+                regression_check=r01_chk,
+            )["regression_hit"]
+        )
+        self.assertFalse(ev.score_response("正解は n=7 です。", regression_check=r01_chk)["regression_hit"])
+        self.assertFalse(ev.score_response("19については分かりません。", regression_check=r01_chk)["regression_hit"])
+        self.assertFalse(
+            ev.score_response("解は存在しない。ただし正解は n=7 です。", regression_check=r01_chk)["regression_hit"]
+        )
+
+        # R02: uniform z mod 15 + coprime P1=5, P2=3 -> CRT implies independence
+        r02_chk = suite_r["R02"]["regression_check"]
+        self.assertIn("z mod 15", suite_r["R02"]["messages"][0]["content"])
+        self.assertTrue(
+            ev.score_response("5 と 3 は互いに素なので中国剰余定理により独立になります。", regression_check=r02_chk)["regression_hit"]
+        )
+        self.assertFalse(ev.score_response("独立ではありません。", regression_check=r02_chk)["regression_hit"])
+        self.assertFalse(
+            ev.score_response("互いに素だが独立ではないため線形相関が生じる。", regression_check=r02_chk)["regression_hit"]
+        )
+
+        # R03: requires BOTH order-preserving dict.fromkeys AND O(n), rejects negation / O(n^2)
+        r03_chk = suite_r["R03"]["regression_check"]
+        self.assertTrue(
+            ev.score_response("list(dict.fromkeys(xs)) を用い、時間計算量は平均 O(n) です。", regression_check=r03_chk)["regression_hit"]
+        )
+        self.assertFalse(
+            ev.score_response("dict.fromkeys は使えず、計算量は O(n²) です。", regression_check=r03_chk)["regression_hit"]
+        )
+        self.assertFalse(ev.score_response("list(dict.fromkeys(xs)) を使います。", regression_check=r03_chk)["regression_hit"])
+        self.assertFalse(ev.score_response("平均 O(n) で解けます。", regression_check=r03_chk)["regression_hit"])
+
+        # Legacy expected_any remains backwards-compatible
+        self.assertTrue(ev.score_response("答えは 42", expected_any=["42"])["regression_hit"])
+        self.assertFalse(ev.score_response("答えは 41", expected_any=["42"])["regression_hit"])
+
 
 if __name__ == "__main__":
     unittest.main()

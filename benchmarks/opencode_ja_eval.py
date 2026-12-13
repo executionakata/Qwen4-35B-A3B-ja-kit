@@ -156,9 +156,37 @@ UNNATURAL_EN_PROSE_RE = re.compile(
     re.IGNORECASE,
 )
 
+SCORER_VERSION = "v0.5.1"
+
 # Strip fenced code blocks and inline backticks when scoring Japanese prose quality
 FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+
+def evaluate_regression_check(
+    text: str,
+    *,
+    expected_any: Optional[List[str]] = None,
+    regression_check: Optional[Dict[str, Any]] = None,
+) -> Optional[bool]:
+    """Evaluate per-item capability regression checks (structured v0.5.1 or legacy expected_any)."""
+    if regression_check is not None:
+        if not text.strip():
+            return False
+        groups = regression_check.get("required_any_groups") or []
+        for grp in groups:
+            if not any(tok in text for tok in grp):
+                return False
+        for bad in regression_check.get("forbidden_any") or []:
+            if bad in text:
+                return False
+        for pat in regression_check.get("forbidden_regex") or []:
+            if re.search(pat, text, re.IGNORECASE):
+                return False
+        return True
+    if expected_any:
+        return any(ans in text for ans in expected_any)
+    return None
 
 
 def score_response(
@@ -166,6 +194,7 @@ def score_response(
     *,
     required_terms: Optional[List[str]] = None,
     expected_any: Optional[List[str]] = None,
+    regression_check: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     prose = INLINE_CODE_RE.sub(" ", FENCED_CODE_RE.sub(" ", text))
 
@@ -206,9 +235,11 @@ def score_response(
         missing_terms = [t for t in required_terms if t not in text]
         retention = (len(required_terms) - len(missing_terms)) / len(required_terms)
 
-    regression_hit = None
-    if expected_any:
-        regression_hit = any(ans in text for ans in expected_any)
+    regression_hit = evaluate_regression_check(
+        text,
+        expected_any=expected_any,
+        regression_check=regression_check,
+    )
 
     return {
         "char_len": len(text),
@@ -368,6 +399,7 @@ def main() -> None:
                 res["content"],
                 required_terms=item.get("required_terms"),
                 expected_any=item.get("expected_any"),
+                regression_check=item.get("regression_check"),
             )
             rsc = score_response(res["reasoning"]) if res["reasoning"] else None
             s_non_jis += sc["non_jis_han_count"]
@@ -418,6 +450,7 @@ def main() -> None:
 
     report = {
         "config": {
+            "scorer_version": SCORER_VERSION,
             "base_url": args.base_url,
             "model": args.model,
             "temperature": args.temperature,

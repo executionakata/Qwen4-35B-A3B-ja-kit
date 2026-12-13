@@ -1,4 +1,4 @@
-# Qwen4-35B-A3B-ja-kit (v0.5.0)
+# Qwen4-35B-A3B-ja-kit (v0.5.1)
 
 [日本語版 README はこちら (README.ja.md)](README.ja.md)
 
@@ -8,6 +8,15 @@
 > - **Track B — Uncensored Japanese Chat / Prose Full-GGUF (`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`)**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
 Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage, UTF-8 byte-fallback Chinese escapes, and unnatural English/European code-switching in Japanese outputs for **Qwen4-35B-A3B** (both standard Unsloth builds and uncensored `Heretic-v2` builds) **without fine-tuning base model weights**. Supports **Strata** (verified end-to-end on `0.1.75.1`), **`llama.cpp`** (Rank-1 F32 LoRA & `--out-full-gguf` conditional patching), **Ollama / LM Studio** (full-GGUF patching), and **vLLM / OpenAI-compatible servers** (runtime `logit_bias`).
+
+---
+
+## What's New in v0.5.1 (Maintenance & Audit Hardening)
+
+- **Structured Suite R Regression Scoring (`benchmarks/prompts_v1.json`, `benchmarks/opencode_ja_eval.py`)**: Replaced loose substring checks on `R01` (`expected_any: ["1", "7"]`) with structured `regression_check` (`required_any_groups` + `forbidden_regex`), clarified `R02` (`z mod 15` uniform condition), required both `dict.fromkeys` and `O(n)` on `R03`, and recorded `scorer_version: "v0.5.1"` in JSON reports (keeping legacy `expected_any` backwards-compatible).
+- **Fail-Closed `Q4_K` Dequantization Guard (`head/extract_probe.py`)**: Added `ne0 % 256` / payload-shape validation and strict `np.isfinite()` checks on `d`, `dmin`, and decoded outputs in `_dequantize_q4_k_rows()`.
+- **Hermetic Watchdog Unit Test (`tests/test_v050_features.py`)**: Replaced OS/ICMP-dependent `ping` subprocesses with pure Python `time.sleep()` so the full test suite (`39/39 PASS`) runs cleanly in restricted/offline environments.
+- **Full `v0.5.0` Artifact Compatibility**: All pre-built `v0.5.0` Strata heads, Rank-1 LoRAs, `.npz` probes, ban tables, and Full-GGUFs are completely unchanged and 100% compatible with `v0.5.1`.
 
 ---
 
@@ -116,7 +125,7 @@ python head/build_conditional_head.py \
 ### Run Unit Tests
 
 ```bash
-python -m unittest discover -s tests -v   # 37/37 PASS (requires numpy for conditional/v050 tests)
+python -m unittest discover -s tests -v   # 39/39 PASS (requires numpy for conditional/v050 tests)
 ```
 
 ---

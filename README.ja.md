@@ -1,4 +1,4 @@
-# Qwen4-35B-A3B-ja-kit v0.5.0（日本語ガイド）
+# Qwen4-35B-A3B-ja-kit v0.5.1（日本語ガイド）
 
 [English README](README.md)
 
@@ -8,6 +8,15 @@
 > - **Track B — 無検閲日本語チャット・創作向け Full-GGUF（`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
 **Qwen4-35B-A3B**（標準 Unsloth 版および無検閲 `Heretic-v2` 版）において、**ベースモデルの再学習なし**で外国語混入・UTF-8 バイトフォールバック簡体字・不自然な英単語/欧州語混入を抑止し、日本語推論・コーディング・長編小説品質を引き上げるオープンソース（**Apache-2.0**）ツールキットです。**Strata**（`0.1.75.1` 実機検証済）・**`llama.cpp`**（Rank-1 F32 LoRA および `--out-full-gguf` 条件付きパッチ実機検証済）・**Ollama / LM Studio**（フル GGUF パッチ）・**vLLM / OpenAI 互換サーバー**（実行時 `logit_bias`）に対応します。
+
+---
+
+## v0.5.1 の主な修正点（保守・監査強化）
+
+- **Suite R 回帰採点の厳格化（`benchmarks/prompts_v1.json`, `benchmarks/opencode_ja_eval.py`）**: `R01` の緩い部分一致（`expected_any: ["1", "7"]`）を構造化チェック `regression_check`（`required_any_groups` + `forbidden_regex`）へ置換し、`R02` の `z mod 15` 一様条件を明文化、`R03` で `dict.fromkeys` と `O(n)` の両立を必須化しました（レポートに `scorer_version: "v0.5.1"` を記録、旧 `expected_any` 互換維持）。
+- **`Q4_K` 逆量子化の Fail-Closed 検証（`head/extract_probe.py`）**: `_dequantize_q4_k_rows()` に `ne0 % 256` / バッファ長検証および `d` / `dmin` / 出力の `np.isfinite()` 厳密検査を追加し、破損ブロックの無音伝播を防止しました。
+- **Watchdog テストの完全ローカル化（`tests/test_v050_features.py`）**: タイムアウト試験の `ping` 依存を純 Python `time.sleep()` へ置換し、制限付きサンドボックス・オフライン環境でも全テスト（**`39/39 PASS`**）が安定通過するよう改善しました。
+- **`v0.5.0` 配布物との完全互換**: 公開済みの `v0.5.0` ビルド済み Strata ヘッド・LoRA・`.npz` プローブ・BAN 表・Full-GGUF は一切変更なく、`v0.5.1` と 100% 互換です。
 
 ---
 
@@ -116,7 +125,7 @@ python head/build_conditional_head.py \
 ### ユニットテスト実行
 
 ```bash
-python -m unittest discover -s tests -v   # 37/37 PASS（条件付き/v050 テストは numpy 要）
+python -m unittest discover -s tests -v   # 39/39 PASS（条件付き/v050 テストは numpy 要）
 ```
 
 ---

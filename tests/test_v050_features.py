@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -457,9 +458,58 @@ class TestV050Features(unittest.TestCase):
             self.assertEqual(Path(saved["bin"]).read_bytes(), before_bin)
             self.assertEqual(Path(saved["npz"]).read_bytes(), before_npz)
 
+    def test_v051_q4_k_dequant_normal_and_nonfinite_rejection(self) -> None:
+        # Build 2 valid Q4_K super-blocks (1 row x 512 elements = 288 bytes)
+        raw = np.zeros((1, 288), dtype=np.uint8)
+        d_f16 = np.array([0.5], dtype=np.float16).view(np.uint8)
+        dmin_f16 = np.array([0.25], dtype=np.float16).view(np.uint8)
+        for b in range(2):
+            off = b * 144
+            raw[0, off : off + 2] = d_f16
+            raw[0, off + 2 : off + 4] = dmin_f16
+            raw[0, off + 4 : off + 8] = 2     # sc0..sc3 = 2
+            raw[0, off + 8 : off + 12] = 1    # m0..m3 = 1
+            raw[0, off + 16 : off + 144] = 0x31  # low nibble=1, high nibble=3
+
+        dec = ep.load_gguf_tensor_f32_rows(raw, "Q4_K", 512)
+        self.assertEqual(dec.shape, (1, 512))
+        self.assertTrue(np.isfinite(dec).all())
+        # First 32 values: d * sc0 * 1 - dmin * m0 = 0.5*2*1 - 0.25*1 = 0.75
+        np.testing.assert_allclose(dec[0, :32], 0.75, atol=1e-6)
+        # Next 32 values: d * sc1 * 3 - dmin * m1 = 0.5*2*3 - 0.25*1 = 2.75
+        np.testing.assert_allclose(dec[0, 32:64], 2.75, atol=1e-6)
+
+        # NaN in super-block d scale MUST raise ValueError (fail-closed)
+        bad_nan = raw.copy()
+        bad_nan[0, 0:2] = np.array([np.nan], dtype=np.float16).view(np.uint8)
+        with self.assertRaises(ValueError):
+            ep.load_gguf_tensor_f32_rows(bad_nan, "Q4_K", 512)
+
+        # +Inf in super-block dmin scale MUST raise ValueError (fail-closed)
+        bad_inf = raw.copy()
+        bad_inf[0, 2:4] = np.array([np.inf], dtype=np.float16).view(np.uint8)
+        with self.assertRaises(ValueError):
+            ep.load_gguf_tensor_f32_rows(bad_inf, "Q4_K", 512)
+
+        # Invalid ne0 not divisible by 256 MUST raise ValueError
+        with self.assertRaises(ValueError):
+            ep.load_gguf_tensor_f32_rows(raw, "Q4_K", 300)
+
             # 7) extract_r_dump_via_strata watchdog kills hanging mock engine & preserves pre-existing dump
-            mock_engine = td_p / "hang.cmd"
-            mock_engine.write_text("@echo off\r\nping -n 6 127.0.0.1 >nul\r\n", encoding="ascii")
+            # Uses pure-Python sleep (no ping/network dependency so it works identically in restricted sandboxes)
+            if os.name == "nt":
+                mock_engine = td_p / "hang.cmd"
+                mock_engine.write_text(
+                    f'@echo off\r\n"{sys.executable}" -c "import time; time.sleep(6)"\r\n',
+                    encoding="utf-8",
+                )
+            else:
+                mock_engine = td_p / "hang.sh"
+                mock_engine.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" -c "import time; time.sleep(6)"\n',
+                    encoding="utf-8",
+                )
+                mock_engine.chmod(0o755)
             existing_dump = td_p / "keep.bf16"
             existing_dump.write_bytes(b"KEEPME")
             with self.assertRaises(TimeoutError):
