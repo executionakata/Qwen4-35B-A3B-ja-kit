@@ -950,7 +950,7 @@ def _build_kit_extra_kvs(
     include_preset_and_zeroed: bool = False,
 ) -> List[bytes]:
     kvs: List[bytes] = [
-        plh._kv_str("qwen4_ja_kit.version", "0.5.0"),
+        plh._kv_str("qwen4_ja_kit.version", "0.6.0"),
         plh._kv_str("qwen4_ja_kit.profile", profile_label),
     ]
     if include_preset_and_zeroed:
@@ -1412,7 +1412,7 @@ def export_llama_cpp_lora_gguf(
         a_bytes = np.ascontiguousarray(lora_a, dtype="<f2").tobytes()
         b_bytes = np.ascontiguousarray(lora_b, dtype="<f2").tobytes()
 
-    desc_parts = ["v0.5.0", f"Rank-1 {lora_dtype.upper()}"]
+    desc_parts = ["v0.6.0", f"Rank-1 {lora_dtype.upper()}"]
     if profile_label:
         desc_parts.append(profile_label)
     if alpha_lower is not None and alpha_title is not None:
@@ -1427,7 +1427,7 @@ def export_llama_cpp_lora_gguf(
         plh._kv_u32("general.alignment", 32),
         plh._kv_str("adapter.type", "lora"),
         _kv_f32("adapter.lora.alpha", float(rank)),
-        plh._kv_str("qwen4_ja_kit.version", "0.5.0"),
+        plh._kv_str("qwen4_ja_kit.version", "0.6.0"),
     ]
     if profile_label:
         kvs.append(plh._kv_str("qwen4_ja_kit.profile", profile_label))
@@ -1793,7 +1793,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     preset_label = f"ja-cond-{eff_profile}-a{eff_alpha_lower:.2g}-t{eff_alpha_title:.2g}"
     out_summary: Dict[str, object] = {
         "ok": True,
-        "version": "0.5.0",
+        "version": "0.6.0",
         "preset": args.preset if args.ban_file is None else args.ban_file.stem,
         "ban_resolution": ban_source_meta,
         "soft_utf8_prefix_policy": soft_utf8_policy,

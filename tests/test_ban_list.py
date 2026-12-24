@@ -103,6 +103,28 @@ class TestBanListGenerator(unittest.TestCase):
         for safe_id in (0, 1, 4, 5, 6, 7, 8, 11, 12, 14, 15, 17, 18, 23, 24, 26, 30, 32, 33, 35, 36, 38, 39, 40, 248044, 248304):
             self.assertNotIn(safe_id, banned)
 
+    def test_v060_zh_exact_tokens_and_japanese_collision_guards(self):
+        u2b = gbl.unicode_to_bytes_map()
+        b2u = {v: k for k, v in u2b.items()}
+
+        def enc(s: str) -> str:
+            return "".join(b2u[b] for b in s.encode("utf-8"))
+
+        must_ban = ("熟悉", "熟悉的", "随机", "机器", "与其", "鼻子", "做了", "想想", "拆除", "代号", "清洗", "托付", "水杯", "手册", "商城", "背影", "人群", "没有")
+        must_keep = ("版本", "退休", "不能", "不要", "所以", "算法", "渠道", "熟知", "機器", "退職", "無作為")
+        entries = [(i, enc(tok), True) for i, tok in enumerate(must_ban + must_keep)]
+        plan = gbl.build_ban_plan(
+            entries,
+            special_start=1000,
+            categories={"zh_exact_phrases"},
+            zh_exact_phrases=set(gbl.STRICT_SAFE_ZH_EXACT_TOKENS),
+        )
+        banned = set(plan["banned_ids"])
+        for i, tok in enumerate(must_ban):
+            self.assertIn(i, banned, f"v0.6.0 ZH token {tok!r} should be banned")
+        for j, tok in enumerate(must_keep, start=len(must_ban)):
+            self.assertNotIn(j, banned, f"Japanese/protected word {tok!r} must NOT be banned")
+
     def test_write_outputs_roundtrip(self):
         plan = {
             "total_vocab": 100,

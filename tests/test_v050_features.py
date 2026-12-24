@@ -256,7 +256,7 @@ class TestV050Features(unittest.TestCase):
             ])
             self.assertEqual(rc1, 0)
             kit_meta = plh.read_gguf_kit_metadata(h1)
-            self.assertEqual(kit_meta.get("qwen4_ja_kit.version"), "0.5.0")
+            self.assertEqual(kit_meta.get("qwen4_ja_kit.version"), "0.6.0")
             self.assertEqual(kit_meta.get("qwen4_ja_kit.profile"), "novel")
 
             # Re-patching h1 without --force-repatch MUST fail-closed!

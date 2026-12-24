@@ -417,7 +417,7 @@ class TestConditionalHead(unittest.TestCase):
             self.assertEqual(res["file_sha256"], hashlib.sha256(out_raw).hexdigest())
             # Full-GGUF output MUST embed qwen4_ja_kit.* provenance and block unforced re-patching!
             kit_meta = plh.read_gguf_kit_metadata(out_ok)
-            self.assertEqual(kit_meta.get("qwen4_ja_kit.version"), "0.5.0")
+            self.assertEqual(kit_meta.get("qwen4_ja_kit.version"), "0.6.0")
             self.assertEqual(kit_meta.get("qwen4_ja_kit.profile"), "coding")
             with self.assertRaises(ValueError):
                 bch.patch_full_cond_gguf(out_ok, out_dir / "dup-00001-of-00002.gguf", a_ja, [4], {1: 2.0})

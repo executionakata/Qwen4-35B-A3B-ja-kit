@@ -247,6 +247,26 @@ STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "是否可以",
     "是否会",
     "是否需要",
+    # v0.6.0 audited multi-character Chinese-only JIS-kanji compounds (zero JA/BPE collision;
+    # excludes '版本' [JA はんぽん woodblock-printed book], '退休' [archaic JA], '不能'/'不要'/'所以'/'算法'/'渠道'):
+    "熟悉",
+    "熟悉的",
+    "随机",
+    "机器",
+    "与其",
+    "鼻子",
+    "做了",
+    "想想",
+    "拆除",
+    "代号",
+    "清洗",
+    "托付",
+    "水杯",
+    "手册",
+    "商城",
+    "背影",
+    "人群",
+    "没有",
 )
 
 

@@ -1,13 +1,30 @@
-# Qwen4-35B-A3B-ja-kit (v0.5.1)
+# Qwen4-35B-A3B-ja-kit (v0.6.0)
 
 [日本語版 README はこちら (README.ja.md)](README.ja.md)
 
-> **Pre-built Artifacts & Ready-to-Run Full-GGUFs on Hugging Face**:
-> - **Lightweight Toolkit Artifacts (Strata Heads / ~1 MB LoRAs / `.npz` Probes / Ban Tables / Scripts)**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
-> - **Track A — Coding & Agents Full-GGUF (`UD-Q4_K_S` – `UD-Q8_K_XL`, 9 quantizations)**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
-> - **Track B — Uncensored Japanese Chat / Prose Full-GGUF (`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`)**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
+> **Pre-built Artifacts & Ready-to-Run Full-GGUFs on Hugging Face**
+> - **v0.6.0 Lightweight Toolkit Artifacts (Strata Heads / ~1 MB LoRAs / `.npz` Probes / Ban Tables / Scripts)**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
+> - **v0.6.0 Self Clean v2 u65 Full-GGUF (Standard Unsloth base, `UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
+> - **v0.6.0 Self Clean v2 u65 Uncensored Full-GGUF (`SC117` base, `UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
+> - **v0.5.0 Training-Free Track A — Coding & Agents Full-GGUF (`UD-Q4_K_S` – `UD-Q8_K_XL`, 9 quantizations)**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
+> - **v0.5.0 Training-Free Track B — Uncensored Japanese Chat / Prose Full-GGUF (`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`)**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
 Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage, UTF-8 byte-fallback Chinese escapes, and unnatural English/European code-switching in Japanese outputs for **Qwen4-35B-A3B** (both standard Unsloth builds and uncensored `Heretic-v2` builds) **without fine-tuning base model weights**. Supports **Strata** (verified end-to-end on `0.1.75.1`), **`llama.cpp`** (Rank-1 F32 LoRA & `--out-full-gguf` conditional patching), **Ollama / LM Studio** (full-GGUF patching), and **vLLM / OpenAI-compatible servers** (runtime `logit_bias`).
+
+---
+
+## What's New in v0.6.0 (Generic Ratio LoRA Merge & Dedicated Re-Probing)
+
+The Self Clean v2 u65 GGUF builds pair standard and SC117 bases with Coding or Novel heads. Place both files of one pair together and open shard 1. The head is built in. See the model cards for runtime examples and test scope.
+
+- **Generic Ratio / Layer-Wise PEFT LoRA Merger (`merge/merge_lora_gguf.py`)**: Pure-Python + NumPy CLI (no `torch` / `safetensors` / `gguf` dependencies) that merges Hugging Face PEFT LoRAs (`F32`/`F16`/`BF16`) into any compatible Qwen4-35B-A3B GGUF (`BF16`/`F16`/`F32`/`Q8_0` Attention/SSM) at uniform (`--scale 0.50` / `0.35`) or per-layer schedules (`--layer-scales "0-19:0.20,20-39:0.80"`), leaving `output.weight` and imatrix MoE experts **100% byte-identical**.
+  - **Verified Qwen4 Gated DeltaNet (GDN) Permutation**: Automatically applies the `(16, 2, 128) -> (2, 16, 128)` permutation to `attn_qkv.weight` (V slice), `attn_gate.weight`, and `ssm_out.weight` while keeping `self_attn.*` untouched.
+  - **Deterministic `Q8_0` Stochastic Rounding (`--q8-rounding stochastic`, default)**: Eliminates nearest-rounding grid collapse (`proj ~= 0.03 -> 0.50/0.35`) when merging directly onto existing `Q8_0` Attention/SSM weights (abliterated / Heretic / community GGUFs) while preserving exact original bytes on zero-delta blocks. Also supports optional hybrid `--bf16-ref` + `--base-q8-ref` merging.
+  - Use `--dry-run` for compatibility checks. Copy mode performs spot checks by default. Use `--verify-all-targets --verify-all-untouched` for exhaustive checks, or `--verify-only` for existing files.
+- See the [merge and re-probe guide](docs/LORA_MERGE_AND_REPROBE.md). Start at `0.65` for Self Clean v2. The CLI requires separate QKV and gate tensors. Upstream fused shards need conversion.
+- **v0.6.0 Audited Chinese Exact-Token Hardening (`ban/generate_ban_list.py`)**: Adds 18 exact-token entries for Chinese leakage control (`熟悉`, `熟悉的`, `随机`, `机器`, `与其`, `鼻子`, `做了`, `想想`, `拆除`, `代号`, `清洗`, `托付`, `水杯`, `手册`, `商城`, `背影`, `人群`, `没有`) observed in multi-seed and live audits while explicitly protecting valid Japanese words (`版本`, `退休`, `不能`, `不要`, `所以`, `算法`, `渠道`).
+- **Expanded Hermetic Unit Tests (`tests/test_merge_lora_gguf.py`, `tests/test_ban_list.py`)**: Covers GDN permutation, layer schedules, `F32`/`F16`/`BF16` loading, `Q8_0` stochastic rounding vs nearest collapse, hybrid BF16+Q8 merging, fail-closed guards, and v0.6.0 Chinese exact-token collision guards (**`46/46 PASS`** total).
+- Existing heads and GGUFs retain the earlier ban table. Rebuild to apply the 18 new entries. Historical v0.5 results below describe the earlier builds.
 
 ---
 
@@ -65,12 +82,14 @@ Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage, UTF-8 
 ## Dependencies
 
 - **Python standard library only**: `ban/generate_ban_list.py`, `head/patch_lm_head_ja.py`, `benchmarks/opencode_ja_eval.py`
-- **Requires `numpy`**: `head/build_conditional_head.py`, `head/extract_probe.py`, `cvec/extract_and_build_cvec.py`, `tests/test_conditional_head.py`, `tests/test_v050_features.py`
+- **Requires `numpy`**: `merge/merge_lora_gguf.py`, `head/build_conditional_head.py`, `head/extract_probe.py`, `cvec/extract_and_build_cvec.py`, `tests/test_conditional_head.py`, `tests/test_v050_features.py`, `tests/test_merge_lora_gguf.py`
 
 ## Components
 
 | Path | Description |
 | --- | --- |
+| `merge/merge_lora_gguf.py` | Pure-Python + NumPy generic ratio / layer-wise PEFT LoRA GGUF merger with Qwen4 GDN permutation, deterministic `Q8_0` stochastic rounding, optional hybrid `--bf16-ref`, `--dry-run`, and bit-exact spot checks / `--verify-only`. |
+| `docs/LORA_MERGE_AND_REPROBE.md` & `docs/LORA_MERGE_AND_REPROBE.ja.md` | Bilingual end-to-end guide for partial LoRA merging (`0.50` / `0.35`) and dedicated Paired Loop-Invariant `v0.5.0+` re-probing. |
 | `head/build_conditional_head.py` | Pure-NumPy GGML-compatible `Q6_K` (importance-weighted & RTN) / `Q8_0` / `F32` / `F16` / `BF16` conditional `lm_head` builder (`--profile coding` & allowlist-inverted `--profile novel`), Full-GGUF metadata embedding, double-patch guard, `verify_cond_head_gguf()`, and Rank-1 F32 LoRA exporter. |
 | `head/extract_probe.py` | Public CLI for extracting Qwen4 `output_hc` `gr_read(R)` activations, training single-pass or Paired Loop-Invariant Ridge probes with outer Nested CV & acceptance gates, and exporting `.npz` bundles (`a_ja` + `h_sq_mean` + `h_ja_mean` + provenance). |
 | `head/probe_ja_v2_loop_inv.npz` | Track A probe (`37 KiB`): Paired `lp=1`/`lp=2` Loop-Invariant Probe + $v_j = \mathbb{E}[h_j^2]$ for standard Unsloth Qwen4-35B-A3B (`Nested-CV` AUROC `0.999980`). |
@@ -122,10 +141,27 @@ python head/build_conditional_head.py \
   --export-lora-gguf ./qwen4-ja-v050-trackB-heretic-novel-lora.gguf
 ```
 
+### Generic Ratio LoRA Merge & Dedicated Re-Probe (v0.6.0)
+
+```bash
+# 1. Check GGUF/LoRA compatibility (BF16/F16/F32/Q8_0 Attention/SSM required):
+python merge/merge_lora_gguf.py --gguf /path/to/model-trunk40.gguf --lora-dir /path/to/peft-lora --dry-run
+
+# 2. Merge at 50% (base/clean) or 35% (abliterated/Heretic) with automatic bit-exact verification:
+python merge/merge_lora_gguf.py \
+  --gguf /path/to/model-trunk40.gguf \
+  --lora-dir /path/to/peft-lora \
+  --scale 0.50 \
+  --out ./qwen4-merged-u50-trunk40.gguf
+
+# 3. Re-extract a dedicated Paired Loop-Invariant probe & build a conditional head:
+#    See docs/LORA_MERGE_AND_REPROBE.md for the full 5-step runbook.
+```
+
 ### Run Unit Tests
 
 ```bash
-python -m unittest discover -s tests -v   # 39/39 PASS (requires numpy for conditional/v050 tests)
+python -m unittest discover -s tests -v   # 46/46 PASS (requires numpy for merge/conditional/v050 tests)
 ```
 
 ---

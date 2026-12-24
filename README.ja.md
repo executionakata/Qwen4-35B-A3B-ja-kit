@@ -1,13 +1,30 @@
-# Qwen4-35B-A3B-ja-kit v0.5.1（日本語ガイド）
+# Qwen4-35B-A3B-ja-kit v0.6.0（日本語ガイド）
 
 [English README](README.md)
 
-> **Hugging Face 公開配布物（ビルド済み成果物 ＆ そのまま動かせる Full-GGUF）**:
-> - **軽量アーティファクト一式（Strata 単独ヘッド / ~1 MB LoRA / `.npz` プローブ / BAN 表 / スクリプト）**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
-> - **Track A — コーディング・推論向け Full-GGUF（標準版 9 量子化 `UD-Q4_K_S`〜`UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
-> - **Track B — 無検閲日本語チャット・創作向け Full-GGUF（`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
+> **ビルド済みアーティファクト ＆ すぐ動かせる Full-GGUF（Hugging Face）**
+> - **v0.6.0 軽量アーティファクト一式（Strata 単独ヘッド / ~1 MB LoRA / `.npz` プローブ / BAN 表 / スクリプト）**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
+> - **v0.6.0 Self Clean v2 u65 Full-GGUF（標準 Unsloth ベース `UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
+> - **v0.6.0 Self Clean v2 u65 無検閲 Full-GGUF（`SC117` ベース `UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
+> - **v0.5.0 訓練不要 Track A — コーディング・汎用 Full-GGUF（標準版 9 量子化 `UD-Q4_K_S`〜`UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
+> - **v0.5.0 訓練不要 Track B — 無検閲日本語チャット・創作 Full-GGUF（`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
 **Qwen4-35B-A3B**（標準 Unsloth 版および無検閲 `Heretic-v2` 版）において、**ベースモデルの再学習なし**で外国語混入・UTF-8 バイトフォールバック簡体字・不自然な英単語/欧州語混入を抑止し、日本語推論・コーディング・長編小説品質を引き上げるオープンソース（**Apache-2.0**）ツールキットです。**Strata**（`0.1.75.1` 実機検証済）・**`llama.cpp`**（Rank-1 F32 LoRA および `--out-full-gguf` 条件付きパッチ実機検証済）・**Ollama / LM Studio**（フル GGUF パッチ）・**vLLM / OpenAI 互換サーバー**（実行時 `logit_bias`）に対応します。
+
+---
+
+## v0.6.0 の主な新機能（汎用 LoRA 比率マージ ＆ 専用再プローブ手順）
+
+Self Clean v2 u65 の配布用 GGUF は通常版と SC117 版にそれぞれ Coding と Novel があります。各構成の2シャードを同じフォルダに置き、第1シャードを開いてください。ヘッドは組み込み済みです。起動例と検証範囲は各モデルカードに記載しています。
+
+- **汎用 LoRA 比率／層別 GGUF マージ CLI（`merge/merge_lora_gguf.py`）**: `torch` / `safetensors` / `gguf` ライブラリ不要の純 Python＋NumPy CLI。Hugging Face PEFT 形式 LoRA（`F32`/`F16`/`BF16`）を互換 Qwen4-35B-A3B GGUF（Attention/SSM が `BF16`/`F16`/`F32`/`Q8_0`）へ均一比率（`--scale 0.50` / `0.35`）または層別スケジュール（`--layer-scales "0-19:0.20,20-39:0.80"`）でマージしつつ、`output.weight` や imatrix 量子化済み MoE エキスパートを **100% バイト同一**のまま保持します。
+  - **Qwen4 Gated DeltaNet（GDN）並べ替え自動対応**: `attn_qkv.weight` の `V` スライス、`attn_gate.weight`、`ssm_out.weight` に検証済みの `(16, 2, 128) -> (2, 16, 128)` 並べ替えを自動適用し、`self_attn.*` は無変換のまま適用します。
+  - **決定論的な `Q8_0` ストキャスティック丸め（`--q8-rounding stochastic`, 既定）**: 無検閲・コミュニティ配布 `Q8_0` GGUF へ微小 LoRA 差分を直接加算する際の最近接丸め格子崩壊（`proj ~= 0.03 -> 0.50/0.35`）を防止しつつ、差分 `0` ブロックは元バイトを完全保持。任意の `--bf16-ref`＋`--base-q8-ref` ハイブリッド経路にも対応します。
+  - `--dry-run` で互換性を確認できます。コピー出力時は既定で一部を検証します。全件照合には `--verify-all-targets --verify-all-untouched` を指定してください。既存ファイルには `--verify-only` を使います。
+- [比率マージと再プローブ](docs/LORA_MERGE_AND_REPROBE.ja.md) に手順をまとめました。Self Clean v2 の推奨開始値は `0.65` です。一般配布版の結合 QKV は直接マージに対応していません。
+- **v0.6.0 中国語専用語彙の精密補強（`ban/generate_ban_list.py`）**: 複数シード・実運用監査で漏洩が確認された混入対策の対象語 18 語（`熟悉`, `熟悉的`, `随机`, `机器`, `与其`, `鼻子`, `做了`, `想想`, `拆除`, `代号`, `清洗`, `托付`, `水杯`, `手册`, `商城`, `背影`, `人群`, `没有`）を追加し、日本語と衝突する語（`版本`, `退休`, `不能`, `不要`, `所以`, `算法`, `渠道`）は明示的に保護しています。
+- **ユニットテスト拡充（`tests/test_merge_lora_gguf.py`, `tests/test_ban_list.py`）**: 合成 GGUF＋safetensors による GDN 並べ替え・層別スケジュール・`F32`/`F16`/`BF16` 読込・`Q8_0` ストキャスティック丸め対最近接丸め崩壊・ハイブリッドマージ・Fail-Closed ガード・v0.6.0 中国語語彙衝突ガードを自動検証（計 **`46/46 PASS`**）。
+- 旧版のヘッドと配布済み GGUF は従来の禁止表を保持します。新しい18件の適用には再ビルドが必要です。以下の v0.5 系の測定値は旧版の結果です。
 
 ---
 
@@ -65,12 +82,14 @@
 ## 依存関係
 
 - **Python 標準ライブラリのみ**: `ban/generate_ban_list.py`、`head/patch_lm_head_ja.py`、`benchmarks/opencode_ja_eval.py`
-- **`numpy` が必要**: `head/build_conditional_head.py`、`head/extract_probe.py`、`cvec/extract_and_build_cvec.py`、`tests/test_conditional_head.py`、`tests/test_v050_features.py`
+- **`numpy` が必要**: `merge/merge_lora_gguf.py`、`head/build_conditional_head.py`、`head/extract_probe.py`、`cvec/extract_and_build_cvec.py`、`tests/test_conditional_head.py`、`tests/test_v050_features.py`、`tests/test_merge_lora_gguf.py`
 
 ## 構成ファイル一覧
 
 | パス | 説明 |
 | --- | --- |
+| `merge/merge_lora_gguf.py` | 純 Python＋NumPy の汎用 LoRA 比率／層別 GGUF マージ CLI（Qwen4 GDN 並べ替え・決定論的`Q8_0` ストキャスティック丸め・任意 `--bf16-ref` ハイブリッド経路・`--dry-run`・既定の部分検証/`--verify-only`）。 |
+| `docs/LORA_MERGE_AND_REPROBE.ja.md` & `docs/LORA_MERGE_AND_REPROBE.md` | 部分比率 LoRA マージ（`0.50` / `0.35`）＆専用 Paired Loop-Invariant `v0.5.0+` 再プローブ手順の日英ガイド。 |
 | `head/build_conditional_head.py` | 純 NumPy GGML 互換重み付き `Q6_K` / `Q8_0` / `F32` / `F16` / `BF16` 条件付きヘッド生成（`--profile coding` ＆ Allowlist 反転 `--profile novel`）、Full-GGUF 来歴刻印・二重適用防止・`verify_cond_head_gguf()`・Rank-1 F32 LoRA 出力。 |
 | `head/extract_probe.py` | Qwen4 `output_hc` `gr_read(R)` 抽出＋単一パス / Paired Loop-Invariant Ridge 学習（外側 Nested CV・受入ゲート・`.npz`/`.bin`/`_report.json` 原子保存）公開 CLI。 |
 | `head/probe_ja_v2_loop_inv.npz` | Track A 用プローブ（`37 KiB`）：標準 Unsloth 向け Paired `lp=1`/`lp=2` Loop-Invariant プローブ＋$v_j = \mathbb{E}[h_j^2]$（Nested-CV AUROC `0.999980`）。 |
@@ -122,10 +141,27 @@ python head/build_conditional_head.py \
   --export-lora-gguf ./qwen4-ja-v050-trackB-heretic-novel-lora.gguf
 ```
 
+### 汎用 LoRA 比率マージ ＆ 専用再プローブ（v0.6.0）
+
+```bash
+# 1. GGUF と LoRA の適合チェック（Attention/SSM が BF16/F16/F32/Q8_0 であること）:
+python merge/merge_lora_gguf.py --gguf /path/to/model-trunk40.gguf --lora-dir /path/to/peft-lora --dry-run
+
+# 2. 標準系は 50%、無検閲系は 35% でマージ（bit-exact 自動検証付き）:
+python merge/merge_lora_gguf.py \
+  --gguf /path/to/model-trunk40.gguf \
+  --lora-dir /path/to/peft-lora \
+  --scale 0.50 \
+  --out ./qwen4-merged-u50-trunk40.gguf
+
+# 3. 専用 Paired Loop-Invariant プローブ抽出＆条件付きヘッド生成:
+#    全 5 ステップの詳細は docs/LORA_MERGE_AND_REPROBE.ja.md を参照。
+```
+
 ### ユニットテスト実行
 
 ```bash
-python -m unittest discover -s tests -v   # 39/39 PASS（条件付き/v050 テストは numpy 要）
+python -m unittest discover -s tests -v   # 46/46 PASS（マージ/条件付き/v050 テストは numpy 要）
 ```
 
 ---
