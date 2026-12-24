@@ -4,8 +4,8 @@
 
 > **Pre-built Artifacts & Ready-to-Run Full-GGUFs on Hugging Face**
 > - **v0.6.0 Lightweight Toolkit Artifacts (Strata Heads / ~1 MB LoRAs / `.npz` Probes / Ban Tables / Scripts)**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
-> - **v0.6.0 Self Clean v2 u65 Full-GGUF (Standard Unsloth base, `UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
-> - **v0.6.0 Self Clean v2 u65 Uncensored Full-GGUF (`SC117` base, `UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
+> - **v0.6.0 Self Clean v2 u65 Full-GGUF (Standard Unsloth base, 9 quants `UD-Q4_K_S`–`UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
+> - **v0.6.0 Self Clean v2 u65 Uncensored Full-GGUF (`SC117` base, 5 quants `UD-Q4_K_M`–`UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
 > - **v0.5.0 Training-Free Track A — Coding & Agents Full-GGUF (`UD-Q4_K_S` – `UD-Q8_K_XL`, 9 quantizations)**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
 > - **v0.5.0 Training-Free Track B — Uncensored Japanese Chat / Prose Full-GGUF (`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`)**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 

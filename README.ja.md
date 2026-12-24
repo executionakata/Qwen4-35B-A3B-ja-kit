@@ -4,8 +4,8 @@
 
 > **ビルド済みアーティファクト ＆ すぐ動かせる Full-GGUF（Hugging Face）**
 > - **v0.6.0 軽量アーティファクト一式（Strata 単独ヘッド / ~1 MB LoRA / `.npz` プローブ / BAN 表 / スクリプト）**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
-> - **v0.6.0 Self Clean v2 u65 Full-GGUF（標準 Unsloth ベース `UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
-> - **v0.6.0 Self Clean v2 u65 無検閲 Full-GGUF（`SC117` ベース `UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
+> - **v0.6.0 Self Clean v2 u65 Full-GGUF（標準 Unsloth ベース 9 量子化 `UD-Q4_K_S`〜`UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
+> - **v0.6.0 Self Clean v2 u65 無検閲 Full-GGUF（`SC117` ベース 5 量子化 `UD-Q4_K_M`〜`UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
 > - **v0.5.0 訓練不要 Track A — コーディング・汎用 Full-GGUF（標準版 9 量子化 `UD-Q4_K_S`〜`UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
 > - **v0.5.0 訓練不要 Track B — 無検閲日本語チャット・創作 Full-GGUF（`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
