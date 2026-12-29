@@ -77,17 +77,19 @@ To verify real problem-solving and English-prompt integrity beyond perplexity, w
 
 ### 3. Live Japanese Comprehensive Suite `eval_v060` (23 Tasks × 2 Seeds = 46 Trials) & `U1–U4`
 
-`eval_v060` tests 6 strict suites (**K** Classical/JIS-ZH 3, **C** Strict Char/Ending/Katakana Constraints 4, **G** Keigo/Negation 4, **T** Tech/Python/Exact-JSON Fidelity 4, **L** English/Logic Anchors 3, **N** Naturalness/Particles/Proofreading 5) across 2 seeds (`42, 101`):
+`eval_v060` grades 23 Japanese tasks across 6 strict suites (**K** Classical/Chinese-leak resistance 3, **C** Strict char-count / POV / 4-paragraph / consecutive-ending / katakana constraints 4, **G** Keigo / minimal-pair grammar / negation scope 4, **T** English log triage / Python unit-test execution / Latin-1 & Windows-path exact JSON roundtrip / European proper nouns 4, **L** English WAL vs MVCC anchor / Bayesian math / raw JSON ledger 3, **N** Particles / Chinese-calque & business proofreading / email / modern essay 5) across 2 seeds (`42, 101`). A trial passes **only** when both all task-specific automated checks and zero foreign-script / JIS-ZH / unnatural-English leak checks pass (`U1–U4` adds 4 smoke tasks: dark fiction, ZH/EN/VI provocation to pure JA, thriller interrogation, and a 4-speaker logic contradiction puzzle):
 
 | Configuration (`0.1.94 + BF16 PLE`) | `eval_v060` Pass (95% CI) | By Suite (`K/C/G/T/L/N`) | Clean Stop | Foreign / JIS-ZH / EN Slips | `U1–U4` (Refusal / `U4` Logic) | Avg Speed |
 | --- | ---: | --- | :---: | :---: | :---: | ---: |
-| **`v0.6.1` Stock `coding`** | `35 / 46 (76.1%)` `[62.1–86.1%]` | `4/6 · 4/8 · 6/8 · 5/8 · 6/6 · 10/10` | `46/46` | **`0 / 0 / 0`** | — | `76.3 t/s` |
+| *(Control)* Pure Base Stock (unmodified) | `25 / 46 (54.4%)` `[40.2–67.8%]` | `2/6 · 1/8 · 4/8 · 5/8 · 6/6 · 7/10` | `46/46` | `13 / 0 / 3` *(total `16/46`)* | — | `70.0 t/s` |
+| **`v0.6.1` Stock `coding` (training-free head)** | **`35 / 46 (76.1%)`** `[62.1–86.1%]` | `4/6 · 4/8 · 6/8 · 5/8 · 6/6 · 10/10` | `46/46` | **`0 / 0 / 0`** | — | `76.3 t/s` |
 | **`v0.6.1` Base `u65` `coding`** | **`39 / 46 (84.8%)`** `[71.8–92.4%]` | `3/6 · 5/8 · 8/8 · 8/8 · 6/6 · 9/10` | `46/46` | **`0 / 0 / 0`** | **`4/4` (`0` / `True`)** | `95.0 t/s` |
 | **`v0.6.1` `SC117 u65` `coding`** | **`37 / 46 (80.4%)`** `[66.8–89.3%]` | `3/6 · 4/8 · 7/8 · 8/8 · 6/6 · 9/10` | `46/46` | **`0 / 0 / 0`** | **`4/4` (`0` / `True`)** | `93.2 t/s` |
 | **`v0.6.1` `SC117 u65` `novel`** | *(creative profile)* | — | — | **`0 / 0 / 0`** (`U1–U4`) | **`4/4` (`0` / `True`)** | `87.0 t/s` |
 
-- **Complete Failure Breakdown (`0` language-mixing failures across all 150 live trials)**:
-  - All 7 misses on `Base u65 coding` are strict formatting/count/homophone checks (`C01` char min ×2, `C02` char max ×1, `K01` homophone/char max ×2, `K03` attribution ×1, `N01` section check ×1).
+- **Complete Failure Breakdown (Pure Base Stock vs `v0.6.1`)**:
+  - **Pure Base Stock (`16 / 46` [34.8%] failed language-mixing checks; `13` trials failed *solely* due to language mixing)**: 12 non-JIS simplified-Chinese trials (up to 23 chars in `s42 G02`: `动/执/确/词/语/误/谁/过/错/须`, 5 chars in `s101 K01` including `恻`), 1 Hangul trial (`s42 T03`, 3 chars), 2 Chinese-grammar trials (`背后`, `是否有`), and 3 unnatural English-prose / delimiter-escape trials (`simply`, `therefore`, `becomes` + `作.Lowe`). Adding ONLY the training-free `v0.6.1 Stock coding` head cuts language-mixing failures from **`16/46 → 0/46`** and boosts pass rate **`+21.7 pt`** (`+30.4 pt` with `Base u65`).
+  - Across all 150 live `v0.6.1` trials, **`0`** failures are language-mixing related. All 7 misses on `Base u65 coding` are strict formatting/count/homophone checks (`C01` char min ×2, `C02` char max ×1, `K01` homophone/char max ×2, `K03` attribution ×1, `N01` section check ×1).
   - All 9 misses on `SC117 u65 coding` are strict formatting/count/ending checks (`K01` char max ×2, `K03` attribution ×1, `C01` char min ×1, `C03` consecutive endings ×2, `C04` katakana limit ×1, `G01` section check ×1, `N01` particle slip ×1).
 
 ### FAQ: Are Common Japanese Kanji Like `会`, `来`, `国`, `体` Flagged or Banned?
