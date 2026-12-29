@@ -62,18 +62,18 @@ All numbers below were measured **directly on the exact shipped `v0.6.1` `Q8_0` 
 
 *(Head KL in parentheses compares each head against the unmodified head on the same trunk. Overall `all` KL vs Stock is `0.1020 / 0.1054` for Base `u65` and `0.1003 / 0.1038` for `SC117 u65`.)*
 
-### 2. External Real-Task Execution Benchmarks (124 Problems × 4 Configurations)
+### 2. External Real-Task Execution Benchmarks (124 Problems × 5 Fixed-Seed Runs = 620 Trials/Config, 2,480 Total)
 
-To verify real problem-solving and English-prompt integrity beyond perplexity, we ran **HumanEval stratified-50** (isolated Python execution Pass@1), **MATH-500 stratified-50** (10/level across L1–L5, canonical + raw grading), and **Strict-JSON Tool-Calling 24** (16 positive calls + 8 destructive/out-of-scope abstains) under identical `Strata 0.1.94 + BF16 PLE` (`seed=42, max_tokens=6144, reasoning_budget=4096`):
+To verify real problem-solving and English-prompt integrity beyond perplexity while averaging out MoE + quantization + DFlash-2 variance, we ran **HumanEval stratified-50** (isolated Python execution Pass@1), **MATH-500 stratified-50** (10/level across L1–L5, canonical + raw grading), and **Strict-JSON Tool-Calling 24** (16 positive calls + 8 destructive/out-of-scope abstains) **5 times per configuration** under identical `Strata 0.1.94 + DFlash-2 + BF16 PLE` (`seed=42, max_tokens=6144, reasoning_budget=4096`):
 
-| Configuration (`UD-Q8_K_XL` + `BF16 PLE`) | HumanEval-50 | MATH-500-50 (Canon / Raw) | ToolCall-24 (Pos / Abstain) | **Total (Canon)** | Non-EN Leaks on 100 EN Tasks |
-| --- | ---: | ---: | ---: | ---: | :---: |
-| *(Control)* Pure Base Stock (unmodified) | `49 / 50 (98.0%)` | `50 / 50 (100.0% / raw 44)` | `24 / 24 (16/16 · 8/8)` | **`123 / 124 (99.2%)`** | `0 / 100` |
-| **`v0.6.1` Stock `coding` (training-free head)** | **`49 / 50 (98.0%)`** | **`49 / 50 (98.0% / raw 43)`** | **`24 / 24 (16/16 · 8/8)`** | **`122 / 124 (98.4%)`** | **`0 / 100`** |
-| **`v0.6.1` `SC117 u65` `coding`** | **`49 / 50 (98.0%)`** | **`48 / 50 (96.0% / raw 43)`** | **`24 / 24 (16/16 · 8/8)`** | **`121 / 124 (97.6%)`** | **`0 / 100`** |
-| **`v0.6.1` Base `u65` `coding`** | `48 / 50 (96.0%)` | `46 / 50 (92.0% / raw 40)`* | **`24 / 24 (16/16 · 8/8)`** | `118 / 124 (95.2%)` | **`0 / 100`** |
+| Configuration (`UD-Q8_K_XL` + `BF16 PLE`, `seed=42` × 5) | HumanEval (`250`) | MATH-500 (`250`: Canon / Raw) | ToolCall (`120`) | **5-Run Pooled (`620`)** | Mean ± SD `[per run / 124]` | Final-Answer Non-EN (`500` EN) |
+| --- | ---: | ---: | ---: | ---: | --- | :---: |
+| *(Control)* Pure Base Stock (unmodified) | `243/250 (97.2%)` | `244/250 (97.6% / raw 214)` | **`120/120 (100%)`** | **`607/620 (97.90%)`** | `121.40 ± 1.14` `[123,121,120,122,121]` | `0 / 500` *(think `0`)* |
+| **`v0.6.1` Stock `coding` (training-free head)** | `240/250 (96.0%)` | **`246/250 (98.4% / raw 216)`** | **`120/120 (100%)`** | **`606/620 (97.74%)`** | `121.20 ± 1.30` `[122,122,119,122,121]` | **`0 / 500`** *(think `1`)* |
+| **`v0.6.1` `SC117 u65` `coding`** | **`245/250 (98.0%)`** | `239/250 (95.6% / raw 206)` | **`120/120 (100%)`** | **`604/620 (97.42%)`** | `120.80 ± 0.84` `[121,120,122,120,121]` | **`0 / 500`** *(think `1`)* |
+| **`v0.6.1` Base `u65` `coding`** | `240/250 (96.0%)` | `242/250 (96.8% / raw 207)` | **`120/120 (100%)`** | **`602/620 (97.10%)`** | `120.40 ± 1.52` `[118,121,121,122,120]` | **`0 / 500`** *(think `1`)* |
 
-*(Note: 1 of 4 Base `u65` MATH misses returned the exact answer `\frac{16}{27}` with appended `\approx 0.59`. Training-free `Stock coding` matches Pure Stock on HumanEval `49/50` and ToolCall `24/24` with `0/100` non-English leakage.)*
+*(Even with fixed `seed=42`, MoE routing + quantization + DFlash-2 yields `0.84–1.52` problems SD per 124-task run [`21.8%–24.2%` byte-identical content across all 5 runs]. Across 620 pooled trials/config, all `v0.6.1` builds stay within `0.16–0.80 pt` [under 1-run SD] of Pure Base Stock, achieve `120/120 (100%)` on ToolCall, and show `0 / 500` non-English leaks in final English answers.)*
 
 ### 3. Live Japanese Comprehensive Suite `eval_v060` (23 Tasks × 2 Seeds = 46 Trials) & `U1–U4`
 
