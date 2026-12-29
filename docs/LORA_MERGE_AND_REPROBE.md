@@ -1,4 +1,4 @@
-# Generic Ratio LoRA Merging & Dedicated Paired Loop-Invariant Re-Probing Guide (v0.6.0)
+# Generic Ratio LoRA Merging & Dedicated Paired Loop-Invariant Re-Probing Guide (v0.6.1)
 
 [日本語ガイドはこちら (LORA_MERGE_AND_REPROBE.ja.md)](LORA_MERGE_AND_REPROBE.ja.md)
 
@@ -163,5 +163,6 @@ python head/build_conditional_head.py \
 - **Sampling**: Use official Qwen4 Thinking settings: `temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`.
 - **Strata `model_name` & `aliases`**: Keep `model_name` as the official Strata model ID (e.g. `qwen4-35b-a3b-ud-q4_k_xl` or `qwen4-35b-a3b-ud-q8_k_xl`) so `--loop-adapter` / `--loop-passes` are preserved, and put your custom name in `"aliases": ["merged-u50-v050-novel"]`.
 - **Thinking Budget**: Keep `reasoning_budget_tokens: 0` (unlimited) for deep audits on balanced `u50`/`u35`/`u65` merges, or set a cap (e.g. `4096`–`16384`) if using models prone to overthinking.
-- **Strata `0.1.83+` & DFlash2**: For everyday `lp=1` serving, `drafting: "dflash2"` offers major speedups (mutually exclusive with `qwen4_loop` `lp=2`). Use a `--dump-hidden`-capable Strata engine (such as `0.1.75.1`) for Step 4 probe extraction and `quant_quality.py` benchmarking.
+- **Strata `0.1.94` + BF16 PLE + DFlash2**: For everyday `lp=1` serving, `drafting: "dflash2"` (`--spec 6`) paired with `BF16 PLE` offers top speed and stability (mutually exclusive with `qwen4_loop` `lp=2`). `Strata 0.1.94` supports both Step 4 `--dump-hidden` probe extraction and `quant_quality.py` benchmarking directly.
+- **Unsloth Dynamic 3.5 Compatibility**: Both `merge_lora_gguf.py` (all 130 native `BF16` / `Q8_0` Attention/SSM projections) and `build_conditional_head.py` (`BF16` / `Q8_0` / `Q6_K` `output.weight`) work directly on Unsloth Dynamic 3.5 (updated 2026-12-28) without code changes.
 - **Fused vs. Separated Shard-1 GGUFs**: If a distributed shard-1 GGUF uses fused QKV tensors, first run Strata's `qwen4_split_gguf.py` to produce the separated 130-tensor `trunk40.gguf` before Steps 1–2.

@@ -179,13 +179,32 @@ class TestV050Features(unittest.TestCase):
         ]
         entries = [(i, t, True) for i, t in enumerate(toks)]
 
-        # Coding mode: strict code safety (delimiters, TECH_CODE_ALLOWLIST, ALLCAPS, Latin-1/Ext, ZH soft, UTF-8 all untouched)
+        # Coding mode: strict code safety (delimiters, TECH_CODE_ALLOWLIST, ALLCAPS, Latin-1/Ext untouched);
+        # v0.6.1 enables conditional zh_soft (tid=16 '功能' -> 2.5) and optional soft_utf8_prefix_ids (tid=17 -> 5.0).
         pen_c, _ = bch.build_conditional_en_penalties(
             entries, hard_ban_set=set(), special_start=100, profile="coding", alpha_lower=2.0, alpha_title=0.8
         )
-        for code_safe in (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 16, 17):
+        for code_safe in (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 17):
             self.assertNotIn(code_safe, pen_c, f"coding mode must keep tid={code_safe} untouched")
-        self.assertEqual(pen_c.get(7), 0.8)  # 2-letter TitleCase " In" caught in v0.5.0
+        self.assertEqual(pen_c.get(7), 0.8)   # 2-letter TitleCase " In" caught
+        self.assertEqual(pen_c.get(16), 2.5)  # v0.6.1 zh_soft active on coding too
+
+        # Coding mode with explicit soft_utf8_prefix_ids damps tid=17 at 5.0; alpha_*=0.0 disables both cleanly
+        pen_c_pref, _ = bch.build_conditional_en_penalties(
+            entries, hard_ban_set=set(), special_start=100, profile="coding", soft_utf8_prefix_ids={17}
+        )
+        self.assertEqual(pen_c_pref.get(17), 5.0)
+        pen_c_off, _ = bch.build_conditional_en_penalties(
+            entries,
+            hard_ban_set=set(),
+            special_start=100,
+            profile="coding",
+            alpha_utf8_prefix=0.0,
+            alpha_zh_soft=0.0,
+            soft_utf8_prefix_ids={17},
+        )
+        self.assertNotIn(16, pen_c_off)
+        self.assertNotIn(17, pen_c_off)
 
         # Novel mode: allowlist-inverted escape-valve closure!
         pen_n, cnt_n = bch.build_conditional_en_penalties(
@@ -205,7 +224,7 @@ class TestV050Features(unittest.TestCase):
         for tid in (9, 10):
             self.assertEqual(pen_n.get(tid), 3.0, f"tid={tid} Latin-1/Ext should be damped at 3.0")
         self.assertEqual(pen_n.get(16), 2.5)
-        self.assertEqual(pen_n.get(17), 3.5)
+        self.assertEqual(pen_n.get(17), 5.0)
         # Protected everyday/math/macron tokens MUST stay 0.0
         for safe_tid in (8, 11, 12, 13, 14, 15):
             self.assertNotIn(safe_tid, pen_n, f"safe tid={safe_tid} must remain untouched")
@@ -256,7 +275,7 @@ class TestV050Features(unittest.TestCase):
             ])
             self.assertEqual(rc1, 0)
             kit_meta = plh.read_gguf_kit_metadata(h1)
-            self.assertEqual(kit_meta.get("qwen4_ja_kit.version"), "0.6.0")
+            self.assertEqual(kit_meta.get("qwen4_ja_kit.version"), "0.6.1")
             self.assertEqual(kit_meta.get("qwen4_ja_kit.profile"), "novel")
 
             # Re-patching h1 without --force-repatch MUST fail-closed!
@@ -684,6 +703,22 @@ class TestV050Features(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bch.main(["--gguf", str(s1), "--probe", str(probe), "--export-lora-gguf", str(s2)])
             self.assertEqual(s2.read_bytes(), b"SIBLING_SHARD")
+
+    def test_v061_zh_soft_10_tokens_active_on_both_coding_and_novel(self) -> None:
+        b2u = {v: k for k, v in gbl.unicode_to_bytes_map().items()}
+        enc = lambda s: "".join(b2u[b] for b in s.encode("utf-8"))
+        zh_soft_10 = ("功能", "挂", "醉", "熏", "嵌入", "之中", "列表", "点是", "恤", "版本")
+        ja_safe = ("会", "来", "国", "体", "状況", "麻酔", "行列表現")
+        entries = [(i, enc(tok), True) for i, tok in enumerate(zh_soft_10 + ja_safe)]
+        for prof in ("coding", "novel"):
+            pen, cnt = bch.build_conditional_en_penalties(
+                entries, hard_ban_set=set(), special_start=100, profile=prof
+            )
+            self.assertEqual(cnt["zh_jis_soft"], len(zh_soft_10), f"profile={prof}")
+            for i in range(len(zh_soft_10)):
+                self.assertEqual(pen.get(i), 2.5, f"profile={prof} must soft-damp {zh_soft_10[i]!r}")
+            for j in range(len(zh_soft_10), len(entries)):
+                self.assertNotIn(j, pen, f"profile={prof} must leave {ja_safe[j - len(zh_soft_10)]!r} untouched")
 
 
 if __name__ == "__main__":

@@ -83,18 +83,31 @@ LATIN_EXT_EXCLUDED_CPS: Set[int] = {
     0x0100, 0x0101, 0x0112, 0x0113, 0x012A, 0x012B, 0x014C, 0x014D, 0x016A, 0x016B,  # ĀāĒēĪīŌōŪū
 }
 
+KIT_VERSION = "0.6.1"
+
 # Named steering coefficient profiles: (alpha_lower, alpha_title)
 PROFILE_PRESETS: Dict[str, Tuple[float, float]] = {
     "coding": (2.0, 0.8),
     "novel": (3.0, 1.8),
 }
 
-# Extra default coefficients active ONLY in `--profile novel` (coding keeps all of these at 0.0)
+# Extra default coefficients per profile (v0.6.1 enables JIS1-safe CJK 2-byte UTF-8 prefix
+# damping and curated zh_soft damping on BOTH coding and novel; coding keeps ALLCAPS/Latin-Ext at 0.0).
+CODING_EXTRA_DEFAULTS: Dict[str, float] = {
+    "alpha_allcaps": 0.0,
+    "alpha_latin_ext": 0.0,
+    "alpha_utf8_prefix": 5.0,
+    "alpha_zh_soft": 2.5,
+}
 NOVEL_EXTRA_DEFAULTS: Dict[str, float] = {
     "alpha_allcaps": 2.2,
     "alpha_latin_ext": 3.0,
-    "alpha_utf8_prefix": 3.5,
+    "alpha_utf8_prefix": 5.0,
     "alpha_zh_soft": 2.5,
+}
+PROFILE_EXTRA_DEFAULTS: Dict[str, Dict[str, float]] = {
+    "coding": CODING_EXTRA_DEFAULTS,
+    "novel": NOVEL_EXTRA_DEFAULTS,
 }
 
 # Everyday units allowed both standalone and with leading ASCII digits (e.g. `100cm`, `500kcal`, `60fps`)
@@ -119,12 +132,24 @@ NOVEL_SAFE_ASCII_ALLOWLIST: Set[str] = NOVEL_SAFE_UNITS | {
     "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
 }
 
-# Group-A JIS-kanji Chinese tokens kept out of hard-ban (due to rare/archaic JA dictionary entry like 功能書き)
-# but safely soft-damped in `--profile novel`. Group-B bigram-dependent tokens (新的/其中/其他/渠道/之内/之上)
-# are intentionally NOT included here.
-NOVEL_ZH_SOFT_DEFAULT: Tuple[str, ...] = (
+# Curated JIS-kanji Chinese-leaning tokens intentionally kept OUT of hard-ban (because of rare/archaic
+# JA dictionary usage or BPE compound splits such as 行列表現/配列表, 原点是正, 撫恤, 版本/はんぽん, 挂甲)
+# and conditionally soft-damped (`alpha_zh_soft`, default 2.5) ONLY when `a_ja . h ~= 1.0`.
+# Group-B high-frequency JA-overlapping bigrams (新的/其中/其他/渠道/之内/之上) remain excluded.
+ZH_SOFT_DEFAULT: Tuple[str, ...] = (
     "功能",
+    "挂",
+    "醉",
+    "熏",
+    "嵌入",
+    "之中",
+    "列表",
+    "点是",
+    "恤",
+    "版本",
 )
+# Backward-compatible alias
+NOVEL_ZH_SOFT_DEFAULT: Tuple[str, ...] = ZH_SOFT_DEFAULT
 
 # Head-local curated TitleCase proper-noun / non-dictionary tech coinages protected from
 # conditional TitleCase damping (kept separate from `generate_ban_list.TECH_CODE_ALLOWLIST`
@@ -582,32 +607,35 @@ def build_conditional_en_penalties(
 
     - `profile == "coding"` (default, strictly code-safe):
         Damps only space/tab-prefixed English prose tokens (`LOWER_EN_PROSE_RE`, `TITLE_EN_PROSE_RE`,
-        `CODING_2LETTER_TITLE_PROSE_WORDS`, `ALLCAPS_PROSE_DENYLIST`), strictly protecting all
+        `CODING_2LETTER_TITLE_PROSE_WORDS`, `ALLCAPS_PROSE_DENYLIST`), plus v0.6.1 JIS1-safe CJK 2-byte
+        incomplete UTF-8 prefixes (`soft_utf8_prefix_ids`, e.g. `0xE6 0x81` -> `恻/恶/恼/恳`) and curated
+        `ZH_SOFT_DEFAULT` Chinese-leaning JIS tokens (`alpha_zh_soft`), strictly protecting all
         programming keywords, `TECH_CODE_ALLOWLIST`, `NOVEL_SAFE_ASCII_ALLOWLIST`, Rust traits,
         `is_ja_tech_protected`, delimiter-prefixed tokens (`_id`, `.py`, `-rf`, `/all`), and `Latin-1/Ext`.
-    - `profile == "novel"` (v0.5.0 allowlist-inverted pure Japanese prose mode):
+    - `profile == "novel"` (allowlist-inverted pure Japanese prose mode):
         1. Captures ALL pure-ASCII tokens (`byte_len >= 2`) containing `[A-Za-z]{2,}` outside
            `NOVEL_SAFE_ASCII_ALLOWLIST`, `COND_HEAD_PROPER_NOUN_ALLOWLIST`, numeric-prefixed everyday
            units (`100cm`, `500kcal`), and explicit chat/reasoning control tags (`<think>`, `</think>`).
         2. Conditionally damps `Latin-1/Latin-Extended` accented tokens (`U+00C0..U+024F`, excluding
            `×`, `÷`, and Hepburn macrons `ĀāĒēĪīŌōŪū`).
-        3. Conditionally damps high-ban 2-byte incomplete UTF-8 prefixes (`soft_utf8_prefix_ids`, e.g. `0xE8 0xB0`).
-        4. Conditionally damps curated Group-A JIS-Chinese soft tokens (`zh_soft_tokens`, default `("功能",)`).
+        3. Conditionally damps high-ban + JIS1-safe 2-byte incomplete UTF-8 prefixes (`soft_utf8_prefix_ids`).
+        4. Conditionally damps curated JIS-Chinese soft tokens (`zh_soft_tokens`, default `ZH_SOFT_DEFAULT`).
     """
     if profile not in PROFILE_PRESETS:
         raise ValueError(f"Unknown profile {profile!r} (expected one of {sorted(PROFILE_PRESETS)})")
 
     base_l, base_t = PROFILE_PRESETS[profile]
+    extra_def = PROFILE_EXTRA_DEFAULTS[profile]
     eff_lower = float(base_l if alpha_lower is None else alpha_lower)
     eff_title = float(base_t if alpha_title is None else alpha_title)
     u2b = gbl.unicode_to_bytes_map()
     explicit_special = special_ids or set()
-    eff_allcaps = (NOVEL_EXTRA_DEFAULTS["alpha_allcaps"] if profile == "novel" else 0.0) if alpha_allcaps is None else float(alpha_allcaps)
-    eff_latin_ext = (NOVEL_EXTRA_DEFAULTS["alpha_latin_ext"] if profile == "novel" else 0.0) if alpha_latin_ext is None else float(alpha_latin_ext)
-    eff_utf8_pref = (NOVEL_EXTRA_DEFAULTS["alpha_utf8_prefix"] if profile == "novel" else 0.0) if alpha_utf8_prefix is None else float(alpha_utf8_prefix)
-    eff_zh_soft = (NOVEL_EXTRA_DEFAULTS["alpha_zh_soft"] if profile == "novel" else 0.0) if alpha_zh_soft is None else float(alpha_zh_soft)
+    eff_allcaps = extra_def["alpha_allcaps"] if alpha_allcaps is None else float(alpha_allcaps)
+    eff_latin_ext = extra_def["alpha_latin_ext"] if alpha_latin_ext is None else float(alpha_latin_ext)
+    eff_utf8_pref = extra_def["alpha_utf8_prefix"] if alpha_utf8_prefix is None else float(alpha_utf8_prefix)
+    eff_zh_soft = extra_def["alpha_zh_soft"] if alpha_zh_soft is None else float(alpha_zh_soft)
     utf8_soft_set = soft_utf8_prefix_ids if soft_utf8_prefix_ids is not None else set()
-    zh_soft_set = zh_soft_tokens if zh_soft_tokens is not None else (set(NOVEL_ZH_SOFT_DEFAULT) if profile == "novel" else set())
+    zh_soft_set = zh_soft_tokens if zh_soft_tokens is not None else set(ZH_SOFT_DEFAULT)
 
     penalties: Dict[int, float] = {}
     counts: Dict[str, int] = {
@@ -626,7 +654,7 @@ def build_conditional_en_penalties(
             continue
         text, byte_len = gbl.decode_token_text(tok_str, decode_mode, u2b)
         if text is None:
-            if profile == "novel" and tid in utf8_soft_set and eff_utf8_pref > 0.0:
+            if tid in utf8_soft_set and eff_utf8_pref > 0.0:
                 penalties[tid] = eff_utf8_pref
                 counts["utf8_2b_soft_prefix"] += 1
             continue
@@ -638,6 +666,11 @@ def build_conditional_en_penalties(
             continue
         if stripped in EXPLICIT_CONTROL_TAGS:
             counts["protected_tech_code"] += 1
+            continue
+
+        if zh_soft_set and eff_zh_soft > 0.0 and (text in zh_soft_set or stripped in zh_soft_set):
+            penalties[tid] = eff_zh_soft
+            counts["zh_jis_soft"] += 1
             continue
 
         if profile == "coding":
@@ -680,11 +713,6 @@ def build_conditional_en_penalties(
                     counts["en_allcaps_prose"] += 1
         else:
             # profile == "novel" (allowlist-inverted escape-valve closure)
-            if zh_soft_set and eff_zh_soft > 0.0 and (text in zh_soft_set or stripped in zh_soft_set):
-                penalties[tid] = eff_zh_soft
-                counts["zh_jis_soft"] += 1
-                continue
-
             if eff_latin_ext > 0.0 and _has_latin_ext_accented(text):
                 penalties[tid] = eff_latin_ext
                 counts["latin_ext_accented"] += 1
@@ -950,7 +978,7 @@ def _build_kit_extra_kvs(
     include_preset_and_zeroed: bool = False,
 ) -> List[bytes]:
     kvs: List[bytes] = [
-        plh._kv_str("qwen4_ja_kit.version", "0.6.0"),
+        plh._kv_str("qwen4_ja_kit.version", KIT_VERSION),
         plh._kv_str("qwen4_ja_kit.profile", profile_label),
     ]
     if include_preset_and_zeroed:
@@ -1412,7 +1440,7 @@ def export_llama_cpp_lora_gguf(
         a_bytes = np.ascontiguousarray(lora_a, dtype="<f2").tobytes()
         b_bytes = np.ascontiguousarray(lora_b, dtype="<f2").tobytes()
 
-    desc_parts = ["v0.6.0", f"Rank-1 {lora_dtype.upper()}"]
+    desc_parts = [f"v{KIT_VERSION}", f"Rank-1 {lora_dtype.upper()}"]
     if profile_label:
         desc_parts.append(profile_label)
     if alpha_lower is not None and alpha_title is not None:
@@ -1427,7 +1455,7 @@ def export_llama_cpp_lora_gguf(
         plh._kv_u32("general.alignment", 32),
         plh._kv_str("adapter.type", "lora"),
         _kv_f32("adapter.lora.alpha", float(rank)),
-        plh._kv_str("qwen4_ja_kit.version", "0.6.0"),
+        plh._kv_str("qwen4_ja_kit.version", KIT_VERSION),
     ]
     if profile_label:
         kvs.append(plh._kv_str("qwen4_ja_kit.profile", profile_label))
@@ -1565,9 +1593,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--alpha-title", type=float, default=None, help="Conditional logit penalty on TitleCase EN prose")
     ap.add_argument("--alpha-allcaps", type=float, default=None, help="Conditional penalty on non-allowlisted ALLCAPS (novel default: 2.2, coding: 0.0)")
     ap.add_argument("--alpha-latin-ext", type=float, default=None, help="Conditional penalty on Latin-1/Ext accented tokens (novel default: 3.0, coding: 0.0)")
-    ap.add_argument("--alpha-utf8-prefix", type=float, default=None, help="Conditional penalty on high-ban 2-byte incomplete UTF-8 prefixes (novel default: 3.5, coding: 0.0)")
-    ap.add_argument("--alpha-zh-soft", type=float, default=None, help="Conditional penalty on Group-A JIS-Chinese soft tokens (novel default: 2.5, coding: 0.0)")
-    ap.add_argument("--zh-soft-file", type=Path, default=None, help="Optional UTF-8 file of extra Group-A JIS-Chinese tokens for soft conditional damping")
+    ap.add_argument("--alpha-utf8-prefix", type=float, default=None, help="Conditional penalty on JIS1-safe/high-ban 2-byte incomplete UTF-8 prefixes (default: 5.0 for coding & novel; 0 disables)")
+    ap.add_argument("--alpha-zh-soft", type=float, default=None, help="Conditional penalty on curated JIS-Chinese soft tokens (default: 2.5 for coding & novel; 0 disables)")
+    ap.add_argument("--zh-soft-file", type=Path, default=None, help="Optional UTF-8 file of extra JIS-Chinese tokens for soft conditional damping")
     ap.add_argument("--foreign-penalty", type=float, default=6.0, help="Conditional foreign penalty in LoRA mode (default: 6.0)")
     ap.add_argument("--no-weighted-q6k", action="store_true", help="Disable h_sq_mean importance-weighted Q6_K re-quantization even if present in .npz probe")
     ap.add_argument("--force-repatch", action="store_true", help="Allow patching a GGUF that already contains qwen4_ja_kit.* metadata (guards against accidental double-steering)")
@@ -1593,22 +1621,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     eff_profile, eff_alpha_lower, eff_alpha_title = _resolve_profile_alphas(
         args.profile, args.alpha_lower, args.alpha_title
     )
-    eff_alpha_allcaps = (
-        (NOVEL_EXTRA_DEFAULTS["alpha_allcaps"] if eff_profile == "novel" else 0.0)
-        if args.alpha_allcaps is None else float(args.alpha_allcaps)
-    )
-    eff_alpha_latin_ext = (
-        (NOVEL_EXTRA_DEFAULTS["alpha_latin_ext"] if eff_profile == "novel" else 0.0)
-        if args.alpha_latin_ext is None else float(args.alpha_latin_ext)
-    )
-    eff_alpha_utf8_pref = (
-        (NOVEL_EXTRA_DEFAULTS["alpha_utf8_prefix"] if eff_profile == "novel" else 0.0)
-        if args.alpha_utf8_prefix is None else float(args.alpha_utf8_prefix)
-    )
-    eff_alpha_zh_soft = (
-        (NOVEL_EXTRA_DEFAULTS["alpha_zh_soft"] if eff_profile == "novel" else 0.0)
-        if args.alpha_zh_soft is None else float(args.alpha_zh_soft)
-    )
+    extra_def = PROFILE_EXTRA_DEFAULTS[eff_profile]
+    eff_alpha_allcaps = extra_def["alpha_allcaps"] if args.alpha_allcaps is None else float(args.alpha_allcaps)
+    eff_alpha_latin_ext = extra_def["alpha_latin_ext"] if args.alpha_latin_ext is None else float(args.alpha_latin_ext)
+    eff_alpha_utf8_pref = extra_def["alpha_utf8_prefix"] if args.alpha_utf8_prefix is None else float(args.alpha_utf8_prefix)
+    eff_alpha_zh_soft = extra_def["alpha_zh_soft"] if args.alpha_zh_soft is None else float(args.alpha_zh_soft)
     for name, val in (
         ("--alpha-lower", eff_alpha_lower),
         ("--alpha-title", eff_alpha_title),
@@ -1753,20 +1770,31 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     soft_utf8_prefix_ids: Set[int] = set()
     soft_utf8_policy = "disabled"
-    if eff_profile == "novel" and eff_alpha_utf8_pref > 0.0 and not args.keep_incomplete_utf8_prefixes:
+    if eff_alpha_utf8_pref > 0.0 and not args.keep_incomplete_utf8_prefixes:
         eff_cats = gbl.resolve_ban_categories(
             args.preset,
             keep_cyrillic=args.keep_cyrillic,
             keep_hangul=args.keep_hangul,
             keep_vietnamese=args.keep_vietnamese,
         )
-        _, soft_utf8_map = gbl.classify_incomplete_utf8_2byte_prefixes(
-            entries, special_start=hint, special_ids=explicit_special, categories=eff_cats
+        jis1_safe_map = gbl.collect_jis1_safe_cjk_2byte_prefixes(
+            entries,
+            special_start=hint,
+            special_ids=explicit_special,
+            categories=eff_cats,
+            hard_ban_set=set(hard_ban_ids),
         )
-        soft_utf8_prefix_ids = set(soft_utf8_map.keys())
-        soft_utf8_policy = f"preset:{args.preset}"
+        if eff_profile == "novel":
+            _, soft_utf8_map = gbl.classify_incomplete_utf8_2byte_prefixes(
+                entries, special_start=hint, special_ids=explicit_special, categories=eff_cats
+            )
+            soft_utf8_prefix_ids = (set(soft_utf8_map.keys()) | set(jis1_safe_map.keys())) - set(hard_ban_ids)
+            soft_utf8_policy = f"novel_high_and_jis1_safe:{args.preset}"
+        else:
+            soft_utf8_prefix_ids = set(jis1_safe_map.keys()) - set(hard_ban_ids)
+            soft_utf8_policy = f"jis1_safe_cjk:{args.preset}"
 
-    zh_soft_set: Set[str] = set(NOVEL_ZH_SOFT_DEFAULT) if eff_profile == "novel" else set()
+    zh_soft_set: Set[str] = set(ZH_SOFT_DEFAULT)
     if args.zh_soft_file is not None:
         for line in args.zh_soft_file.read_text(encoding="utf-8-sig").splitlines():
             s = line.strip()
@@ -1793,7 +1821,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     preset_label = f"ja-cond-{eff_profile}-a{eff_alpha_lower:.2g}-t{eff_alpha_title:.2g}"
     out_summary: Dict[str, object] = {
         "ok": True,
-        "version": "0.6.0",
+        "version": KIT_VERSION,
         "preset": args.preset if args.ban_file is None else args.ban_file.stem,
         "ban_resolution": ban_source_meta,
         "soft_utf8_prefix_policy": soft_utf8_policy,

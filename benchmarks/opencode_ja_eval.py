@@ -128,6 +128,45 @@ ZH_GRAMMAR_PATTERNS = [
     r"是否可以",
     r"是否会",
     r"是否需要",
+    # v0.6.0 / v0.6.1 pure-Chinese compounds (with JA compound lookaround guards)
+    r"熟悉",
+    r"随机",
+    r"机器",
+    r"与其",
+    r"鼻子",
+    r"做了",
+    r"想想",
+    r"拆除",
+    r"代号",
+    r"清洗",
+    r"托付",
+    r"水杯",
+    r"手册",
+    r"商城",
+    r"背影",
+    r"人群",
+    r"没有",
+    r"嵌入式",
+    r"之中的",
+    r"醉了",
+    r"醉酒",
+    r"麻醉",
+    r"陶醉",
+    r"的一些",
+    r"的一部分",
+    r"的一年里",
+    r"的一款",
+    r"情况",
+    r"相当于",
+    r"理由是(?!非|正|認)",
+    r"很久",
+    r"等待",
+    r"正常的",
+    r"(?<!完)走了(?!解)",
+    r"那些",
+    r"永不",
+    r"(?<!達|完|形|構|作)成了(?!解)",
+    r"主角",
 ]
 ZH_GRAMMAR_RE = re.compile("|".join(ZH_GRAMMAR_PATTERNS))
 
@@ -156,7 +195,7 @@ UNNATURAL_EN_PROSE_RE = re.compile(
     re.IGNORECASE,
 )
 
-SCORER_VERSION = "v0.5.1"
+SCORER_VERSION = "v0.6.1"
 
 # Strip fenced code blocks and inline backticks when scoring Japanese prose quality
 FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)

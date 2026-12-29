@@ -1,4 +1,4 @@
-# 汎用 LoRA 比率マージ ＆ 専用 Paired Loop-Invariant 再プローブ手順ガイド（v0.6.0）
+# 汎用 LoRA 比率マージ ＆ 専用 Paired Loop-Invariant 再プローブ手順ガイド（v0.6.1）
 
 [English Guide (LORA_MERGE_AND_REPROBE.md)](LORA_MERGE_AND_REPROBE.md)
 
@@ -162,5 +162,6 @@ python head/build_conditional_head.py \
 - **サンプリング**：公式 Qwen4 Thinking 推奨値 `temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`。
 - **Strata `model_name` と `aliases`**：`--loop-adapter` / `--loop-passes` が自動除去されないよう、`model_name` は公式名（`qwen4-35b-a3b-ud-q4_k_xl` / `qwen4-35b-a3b-ud-q8_k_xl` 等）のまま維持し、識別名は `"aliases": ["merged-u50-v050-novel"]` に記載してください。
 - **思考予算**：バランス良好な `u50`/`u35`/`u65` マージの深い監査では `reasoning_budget_tokens: 0`（無制限）、思考過長になりやすいモデルでは `4096`–`16384` の上限設定を推奨します。
-- **Strata `0.1.83+` と DFlash2 併用**：`lp=1` の日常推論では `drafting: "dflash2"`（`--spec 2` 等）が高速・高効率です（`qwen4_loop` `lp=2` と DFlash2 は排他）。なお、`--dump-hidden` によるプローブ採取（Step 4）および `quant_quality.py` 計測には `--dump-hidden` 対応エンジン（`0.1.75.1` 等）を使用してください。
+- **Strata `0.1.94`＋BF16 PLE＋DFlash2 併用**：`lp=1` の日常推論では `drafting: "dflash2"`（`--spec 6` 等）＋`BF16 PLE` が高速・高安定です（`qwen4_loop` `lp=2` と DFlash2 は排他）。`Strata 0.1.94` は `--dump-hidden` プローブ採取（Step 4）および `quant_quality.py` 計測の双方にそのまま対応しています。
+- **Unsloth Dynamic 3.5 互換性**：`merge_lora_gguf.py`（130 本のネイティブ `BF16` / `Q8_0` Attention/SSM 射影）および `build_conditional_head.py`（`BF16` / `Q8_0` / `Q6_K` `output.weight`）はいずれも Unsloth Dynamic 3.5（2026-12-28 更新）へ無改造で対応します。
 - **配布シャード GGUF の結合形式に関する注意**：配布第 1 シャード GGUF が結合 QKV 形式の場合は、先に Strata の `qwen4_split_gguf.py` で分離済み `trunk40.gguf`（130 本の Attention+GDN テンソル）へ変換してから Step 1〜2 を実行してください。

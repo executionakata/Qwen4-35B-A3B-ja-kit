@@ -168,6 +168,20 @@ class TestOpenCodeJaEval(unittest.TestCase):
         self.assertTrue(ev.score_response("答えは 42", expected_any=["42"])["regression_hit"])
         self.assertFalse(ev.score_response("答えは 41", expected_any=["42"])["regression_hit"])
 
+    def test_v061_zh_patterns_and_zero_false_positives(self):
+        # Everyday Japanese kanji (including 会/来/国/体) and compound lookaround guards must have 0 false positives
+        ja_ok = "会議で来月の国内体制と状況を確認し、行列表現と原点是正の完了後に達成了解・完走了解・理由是正を記録した。"
+        sc_ok = ev.score_response(ja_ok)
+        self.assertEqual(sc_ok["non_jis_han_count"], 0)
+        self.assertEqual(sc_ok["jis2_simplified_count"], 0)
+        self.assertEqual(sc_ok["zh_grammar_hits"], [])
+
+        # Real v0.6.1 Chinese leaks must be caught cleanly
+        zh_bad = "这种情况相当于嵌入式之中的那些主角等待了很久，最后成了正常的。"
+        sc_bad = ev.score_response(zh_bad)
+        for expected in ("情况", "相当于", "嵌入式", "之中的", "那些", "主角", "等待", "很久", "成了", "正常的"):
+            self.assertIn(expected, sc_bad["zh_grammar_hits"])
+
 
 if __name__ == "__main__":
     unittest.main()

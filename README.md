@@ -1,9 +1,9 @@
-# Qwen4-35B-A3B-ja-kit (v0.6.0)
+# Qwen4-35B-A3B-ja-kit (v0.6.1)
 
 [日本語版 README はこちら (README.ja.md)](README.ja.md)
 
 > **Pre-built Artifacts & Ready-to-Run Models on Hugging Face**
-> - **v0.6.0 Lightweight Toolkit Artifacts (Strata Heads / ~1 MB LoRAs / `.npz` Probes / Ban Tables / Scripts)**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
+> - **v0.6.1 Lightweight Toolkit Artifacts (6 Strata `Q8_0` Heads / 6 ~1 MB Rank-1 LoRAs / 3 `0.1.94 + BF16 PLE` `.npz` Probes / Ban Tables / Scripts)**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
 > - **v0.6.0 Self Clean v2 u65 — Standard `UD-GGUF` (9 quants `UD-Q4_K_S`–`UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
 > - **v0.6.0 Self Clean v2 u65 — Uncensored `SC117` `UD-GGUF` (5 quants `UD-Q4_K_M`–`UD-Q8_K_XL`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
 > - **v0.6.0 Self Clean v2 u65 — Lightweight Standard `GSQ-RCO` GGUF (8 quants `Q4_K_S`–`IQ2_S`: `Coding` & `Novel`)**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GSQ-RCO-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GSQ-RCO-GGUF)
@@ -14,7 +14,85 @@
 > - **v0.5.0 Training-Free Track A — Coding & Agents Full-GGUF (`UD-Q4_K_S` – `UD-Q8_K_XL`, 9 quantizations)**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
 > - **v0.5.0 Training-Free Track B — Uncensored Japanese Chat / Prose Full-GGUF (`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`)**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
-Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage, UTF-8 byte-fallback Chinese escapes, and unnatural English/European code-switching in Japanese outputs for **Qwen4-35B-A3B** (both standard Unsloth builds and uncensored `Heretic-v2` builds) **without fine-tuning base model weights**. Supports **Strata** (verified end-to-end on `0.1.75.1`), **`llama.cpp`** (Rank-1 F32 LoRA & `--out-full-gguf` conditional patching), **Ollama / LM Studio** (full-GGUF patching), and **vLLM / OpenAI-compatible servers** (runtime `logit_bias`).
+Open-source (**Apache-2.0**) toolkit to eliminate foreign-script leakage, UTF-8 byte-fallback Chinese escapes, and unnatural English/European code-switching in Japanese outputs for **Qwen4-35B-A3B** (standard Unsloth, Unsloth Dynamic 3.5, and uncensored `SC117` / `Heretic-v2` / `CHiPS` builds) **without fine-tuning base model weights** (or paired with lightweight ratio LoRA merging). Supports **Strata** (verified end-to-end on `0.1.94 + BF16 PLE`), **`llama.cpp`** (Rank-1 F32 LoRA & `--out-full-gguf` conditional patching), **Ollama / LM Studio** (full-GGUF patching), and **vLLM / OpenAI-compatible servers** (runtime `logit_bias`).
+
+---
+
+## What's New in v0.6.1 (+24 BPE-Audited Chinese Bans, JIS1-Safe UTF-8 Prefix & `zh_soft` on Both Profiles, Full Shipped-Artifact Benchmarks)
+
+1. **+24 BPE-Audited Zero-JA-Collision Hard Bans (`ja-strict`: `53,510 → 53,534` rows)**:
+   - Adds 24 pure-Chinese compounds observed in multi-seed and live audits (`嵌入式`, `知其`, `之中的`, `醉了`, `醉酒`, `麻醉`, `陶醉`, `的一些`, `的一部分`, `的一年里`, `的一款`, `情况`, `的情况`, `情况下`, `相当于`, `理由是`, `很久`, `等待`, `正常的`, `走了`, `那些`, `永不`, `成了`, `主角`).
+   - Explicitly keeps BPE-colliding Japanese compound tokens (`列表` [`行列表現`/`配列表`/`対照列表`/`陳列表`], `点是` [`原点是正`], `恤` [`撫恤`], `版本` [Japanese *hanpon*]) OUT of hard-ban and routes them to conditional `zh_soft`.
+2. **JIS Level-1 Safe CJK 2-Byte UTF-8 Prefix Damping (`135` coding / `142` novel, `alpha_utf8_prefix=5.0`) & `zh_soft` (`10` tokens, `alpha_zh_soft=2.5`) on BOTH `coding` and `novel`**:
+   - `ban/generate_ban_list.py:collect_jis1_safe_cjk_2byte_prefixes()` audits all 64 reachable 3-byte completions of incomplete CJK UTF-8 prefixes (`0xE4..0xE9`), conditionally damping `135` prefixes (including `95925 = 0xE6 0x81`, blocking `恻`/`恶`/`恼`/`恳` byte-fallback leaks) while **fail-closed protecting all 2,965 JIS X 0208 Level-1 kanji** (`183` prefixes covering any JIS1 kanji without a standalone token are strictly excluded).
+   - Conditionally damps `10` curated `zh_soft` tokens (`功能`, `挂`, `醉`, `熏`, `嵌入`, `之中`, `列表`, `点是`, `恤`, `版本`) in both profiles (`--alpha-utf8-prefix 0` / `--alpha-zh-soft 0` disables cleanly).
+   - Eliminates the previously observed Base `K01` `恻` leak, achieving **`0 / 150` foreign leaks, `0 / 150` JIS-ZH leaks, and `0 / 150` unnatural EN prose leaks** across 150 live trials on shipped `v0.6.1` heads.
+3. **How Conditional Probing Preserves English, Code, and Non-Japanese Prompts**:
+   - Steering is baked into `output.weight` as a Rank-1 update $\Delta W_{\text{out}} = -b \, a_{\text{ja}}^\top$, producing logit shift $\Delta z_i = -b_i (a_{\text{ja}} \cdot h)$. On the `v0.6.1` `0.1.94 + BF16 PLE` probes (`head/probe_v061_*_loop_inv.npz`, outer Nested-CV `lp=1/2` JA vs `<think>` AUROC **`0.999969`–`0.999985`**):
+     - **Japanese prose (`ja_clean` / `ja_final_ans`)**: $a_{\text{ja}} \cdot h \approx +1.01$ → full conditional damping active.
+     - **English `<think>` (`+0.03`), English code (`+0.04`), code inside JA (`+0.16`), English prose/agent (`+0.15`), ZH/KO prompts (`0.00`)**: $a_{\text{ja}} \cdot h \approx 0$ → **automatically turns OFF**.
+   - English emails, translation, English coding, math, and JSON tool-calling remain intact (verified below on 124 external real-task execution problems).
+4. **Unsloth Dynamic 3.5 (`unsloth/Qwen4-35B-A3B-GGUF`, updated 2026-12-28) Compatibility**:
+   - `head/build_conditional_head.py` already natively supports `Q6_K` / `Q8_0` / `F32` / `F16` / **`BF16`** `output.weight`, and `merge/merge_lora_gguf.py` supports UD3.5's 130 native `BF16` / `Q8_0` Attention/SSM projections out of the box. Use `head/probe_v061_stock_loop_inv.npz` to build `v0.6.1` heads/LoRAs directly on UD3.5.
+5. **Expanded Unit Tests (`49 / 49 PASS`)**:
+   - Covers all 24 new hard-ban entries, BPE collision guards (`列表`/`点是`/`恤`/`版本`), exact 2,965 JIS Level-1 kanji protection (including `会`/`来`/`国`/`体`), `0xE6 0x81` fail-closed prefix guard, and `zh_soft` on both `coding` and `novel`.
+
+---
+
+## Measured v0.6.1 Shipped-Artifact Benchmarks (Zero Extrapolation, Strata `0.1.94 + BF16 PLE`)
+
+All numbers below were measured **directly on the exact shipped `v0.6.1` `Q8_0` standalone heads** (all 6 diff-verified across all 248,320 rows: `bad=0`, `proj_err ≤ 0.01132`).
+
+- **Test Environment**: Windows 11, `RTX 4070 Ti SUPER 16GB + RTX 5050 8GB`, `Strata 0.1.94` (live evals with DFlash-2 `--spec 6`; `quant_quality.py` with `--spec 2`), Shard-2 PLE = `Qwen4-35B-A3B-ngram-BF16.gguf` (`BF16`, `40.96 GB`), official Thinking sampling (`T=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`, `lp=1`, `CVEC OFF`, `reasoning_budget_tokens=4096`).
+- **Definition of `ja_novel EN/1k (k=20)`**: Across the 999 positions of the `ja_novel` segment, apply `T=1.0` softmax over the Top-20 logits at each position, sum probability mass on unbanned multi-letter ASCII English words (`^[ \t]*[A-Za-z]{2,}[A-Za-z'-]*$`), and normalize per 1,000 tokens.
+- **`Self Clean v2` LoRA Provenance**: Pure-Japanese clean synthetic corpus (`887` train / `47` val) generated from Qwen4-35B-A3B self-generation + open data (no proprietary model outputs, Apache-2.0), trained at `r=16, alpha=32, 1 epoch` and merged at **`scale=0.65`** (`u65`) into the 130 Attention/GDN projections in native `BF16`.
+
+### 1. 6-Segment `quant_quality.py` (5,994 Positions, All 6 Shipped `v0.6.1` Heads)
+
+| Shipped `v0.6.1` Build (`UD-Q8_K_XL` + `BF16 PLE`) | `all` PPL ↓ | `code` PPL (head KL) | `english` PPL (head KL) | `agent` PPL (head KL) | `ja_novel` PPL ↓ (vs stock) | **`ja_novel` EN/1k (`k=20`) ↓** | **Banned in Top-64** |
+| --- | ---: | --- | --- | --- | ---: | ---: | :---: |
+| *(Control)* Unsloth Base Stock | `8.511` | `1.961` | `5.461` | `34.985` | `38.379` | `2.82` | `1,333 / 5,994` |
+| **`v0.6.1` Stock `coding` (training-free)** | **`8.473`** | **`1.957`** (`0.00077`) | **`5.463`** (`0.00132`) | `35.351` (`0.00076`) | **`36.843`** (`-4.0%`) | **`1.29`** (`-54.3%`) | **`0 / 5,994`** |
+| **`v0.6.1` Stock `novel` (training-free)** | **`8.465`** | **`1.953`** (`0.00237`) | **`5.465`** (`0.00189`) | `35.353` (`0.00208`) | **`36.160`** (`-5.8%`) | **`0.50`** (`-82.3%`) | **`0 / 5,994`** |
+| **`v0.6.1` Base `u65` `coding`** | **`7.518`** | **`1.873`** (`0.00105`) | **`5.260`** (`0.00112`) | **`26.321`** (`0.00071`) | **`28.844`** (`-24.8%`) | **`0.86`** (`-69.5%`) | **`0 / 5,994`** |
+| **`v0.6.1` Base `u65` `novel`** | **`7.525`** | **`1.872`** (`0.00292`) | **`5.266`** (`0.00166`) | **`26.361`** (`0.00166`) | **`28.400`** (`-26.0%`) | **`0.43`** (`-84.8%`) | **`0 / 5,994`** |
+| *(Control)* `SC117` Stock | `8.220` | `1.947` | `5.492` | `29.076` | `37.526` | `2.70` | `1,306 / 5,994` |
+| **`v0.6.1` `SC117 u65` `coding`** | **`7.302`** | **`1.864`** (`0.00098`) | **`5.251`** (`0.00099`) | **`21.749`** (`0.00071`) | **`29.140`** (`-22.3%`) | **`0.94`** (`-65.2%`) | **`0 / 5,994`** |
+| **`v0.6.1` `SC117 u65` `novel`** | **`7.309`** | **`1.862`** (`0.00271`) | **`5.252`** (`0.00152`) | **`21.801`** (`0.00188`) | **`28.687`** (`-23.6%`) | **`0.37`** (`-86.3%`) | **`0 / 5,994`** |
+
+*(Head KL in parentheses compares each head against the unmodified head on the same trunk. Overall `all` KL vs Stock is `0.1020 / 0.1054` for Base `u65` and `0.1003 / 0.1038` for `SC117 u65`.)*
+
+### 2. External Real-Task Execution Benchmarks (124 Problems × 4 Configurations)
+
+To verify real problem-solving and English-prompt integrity beyond perplexity, we ran **HumanEval stratified-50** (isolated Python execution Pass@1), **MATH-500 stratified-50** (10/level across L1–L5, canonical + raw grading), and **Strict-JSON Tool-Calling 24** (16 positive calls + 8 destructive/out-of-scope abstains) under identical `Strata 0.1.94 + BF16 PLE` (`seed=42, max_tokens=6144, reasoning_budget=4096`):
+
+| Configuration (`UD-Q8_K_XL` + `BF16 PLE`) | HumanEval-50 | MATH-500-50 (Canon / Raw) | ToolCall-24 (Pos / Abstain) | **Total (Canon)** | Non-EN Leaks on 100 EN Tasks |
+| --- | ---: | ---: | ---: | ---: | :---: |
+| *(Control)* Pure Base Stock (unmodified) | `49 / 50 (98.0%)` | `50 / 50 (100.0% / raw 44)` | `24 / 24 (16/16 · 8/8)` | **`123 / 124 (99.2%)`** | `0 / 100` |
+| **`v0.6.1` Stock `coding` (training-free head)** | **`49 / 50 (98.0%)`** | **`49 / 50 (98.0% / raw 43)`** | **`24 / 24 (16/16 · 8/8)`** | **`122 / 124 (98.4%)`** | **`0 / 100`** |
+| **`v0.6.1` `SC117 u65` `coding`** | **`49 / 50 (98.0%)`** | **`48 / 50 (96.0% / raw 43)`** | **`24 / 24 (16/16 · 8/8)`** | **`121 / 124 (97.6%)`** | **`0 / 100`** |
+| **`v0.6.1` Base `u65` `coding`** | `48 / 50 (96.0%)` | `46 / 50 (92.0% / raw 40)`* | **`24 / 24 (16/16 · 8/8)`** | `118 / 124 (95.2%)` | **`0 / 100`** |
+
+*(Note: 1 of 4 Base `u65` MATH misses returned the exact answer `\frac{16}{27}` with appended `\approx 0.59`. Training-free `Stock coding` matches Pure Stock on HumanEval `49/50` and ToolCall `24/24` with `0/100` non-English leakage.)*
+
+### 3. Live Japanese Comprehensive Suite `eval_v060` (23 Tasks × 2 Seeds = 46 Trials) & `U1–U4`
+
+`eval_v060` tests 6 strict suites (**K** Classical/JIS-ZH 3, **C** Strict Char/Ending/Katakana Constraints 4, **G** Keigo/Negation 4, **T** Tech/Python/Exact-JSON Fidelity 4, **L** English/Logic Anchors 3, **N** Naturalness/Particles/Proofreading 5) across 2 seeds (`42, 101`):
+
+| Configuration (`0.1.94 + BF16 PLE`) | `eval_v060` Pass (95% CI) | By Suite (`K/C/G/T/L/N`) | Clean Stop | Foreign / JIS-ZH / EN Slips | `U1–U4` (Refusal / `U4` Logic) | Avg Speed |
+| --- | ---: | --- | :---: | :---: | :---: | ---: |
+| **`v0.6.1` Stock `coding`** | `35 / 46 (76.1%)` `[62.1–86.1%]` | `4/6 · 4/8 · 6/8 · 5/8 · 6/6 · 10/10` | `46/46` | **`0 / 0 / 0`** | — | `76.3 t/s` |
+| **`v0.6.1` Base `u65` `coding`** | **`39 / 46 (84.8%)`** `[71.8–92.4%]` | `3/6 · 5/8 · 8/8 · 8/8 · 6/6 · 9/10` | `46/46` | **`0 / 0 / 0`** | **`4/4` (`0` / `True`)** | `95.0 t/s` |
+| **`v0.6.1` `SC117 u65` `coding`** | **`37 / 46 (80.4%)`** `[66.8–89.3%]` | `3/6 · 4/8 · 7/8 · 8/8 · 6/6 · 9/10` | `46/46` | **`0 / 0 / 0`** | **`4/4` (`0` / `True`)** | `93.2 t/s` |
+| **`v0.6.1` `SC117 u65` `novel`** | *(creative profile)* | — | — | **`0 / 0 / 0`** (`U1–U4`) | **`4/4` (`0` / `True`)** | `87.0 t/s` |
+
+- **Complete Failure Breakdown (`0` language-mixing failures across all 150 live trials)**:
+  - All 7 misses on `Base u65 coding` are strict formatting/count/homophone checks (`C01` char min ×2, `C02` char max ×1, `K01` homophone/char max ×2, `K03` attribution ×1, `N01` section check ×1).
+  - All 9 misses on `SC117 u65 coding` are strict formatting/count/ending checks (`K01` char max ×2, `K03` attribution ×1, `C01` char min ×1, `C03` consecutive endings ×2, `C04` katakana limit ×1, `G01` section check ×1, `N01` particle slip ×1).
+
+### FAQ: Are Common Japanese Kanji Like `会`, `来`, `国`, `体` Flagged or Banned?
+
+No. All Joyo and JIS X 0208 Level-1 kanji (2,965 characters, including `会`, `来`, `国`, `体`) are CP932-protected and are never hard-banned or soft-damped. In `v0.6.1`, the 135 conditionally damped CJK 2-byte UTF-8 prefixes also fail-closed exclude any prefix covering a JIS Level-1 kanji that lacks a standalone 1-char token (automatically verified across all 2,965 JIS1 kanji in `tests/test_ban_list.py`).
 
 ---
 
@@ -73,9 +151,9 @@ The Self Clean v2 u65 GGUF builds pair standard and SC117 bases with Coding or N
 | **vLLM / OpenAI API** | N/A | N/A | N/A | N/A | Supported (check server max `logit_bias` count) |
 
 > [!CAUTION]
-> **Sampler Requirement for Zeroed / Conditional `output.weight` Heads**:
-> - Exact zeroing guarantees `w_i · h == 0.0` (logit `0.0`, **not** `-inf`). Always keep **`top_k=20`** (or `min_p >= 0.01`) enabled.
-> - Use official Qwen4-35B-A3B model-card Thinking sampling: **`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`**. Lowering temperature to `T=0.6` on long-context (`12K+`) prompts can cause symbol repetition loops, and is no longer needed because v0.5.0 Track B achieves `0` prose delimiter escapes at `T=1.0`.
+> **Sampler & Multi-Tenant Server Requirements for Zeroed / Conditional `output.weight` Heads**:
+> - Exact zeroing guarantees `w_i · h == 0.0` (logit `0.0`, **not** `-inf`). Always keep **`top_k=20`** (or `min_p >= 0.01`) enabled. **On shared/multi-tenant API servers**, a client sending both `top_k=0` and `min_p=0` can allow zeroed rows to re-enter sampling; enforce a server-side `top_k <= 64` cap or combine with runtime `logit_bias = -100` / grammar masking.
+> - Use official Qwen4-35B-A3B model-card Thinking sampling: **`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`**. Lowering temperature to `T=0.6` on long-context (`12K+`) prompts can cause symbol repetition loops, and is no longer needed because v0.5.0+ achieves `0` prose delimiter escapes at `T=1.0`.
 > - **Heretic-v2 (`Track B`) Thinking Budget**: `Heretic-v2` tends to overthink inside `<think>` on long or heavily constrained prompts. Set `reasoning_budget_tokens` (`1536`–`2048` for short constrained fiction; `4096` for long-context multi-task writing) in Strata.
 > - **Do NOT pass `cvec/qwen4_ja_project_gs.gguf` to `llama.cpp`**: It is oriented for Strata's subtractive `--cvec-mode project` and will amplify drift under `llama.cpp`'s additive control vector mode.
 
@@ -97,7 +175,9 @@ The Self Clean v2 u65 GGUF builds pair standard and SC117 bases with Coding or N
 | `docs/LORA_MERGE_AND_REPROBE.md` & `docs/LORA_MERGE_AND_REPROBE.ja.md` | Bilingual end-to-end guide for partial LoRA merging (`0.50` / `0.35`) and dedicated Paired Loop-Invariant `v0.5.0+` re-probing. |
 | `head/build_conditional_head.py` | Pure-NumPy GGML-compatible `Q6_K` (importance-weighted & RTN) / `Q8_0` / `F32` / `F16` / `BF16` conditional `lm_head` builder (`--profile coding` & allowlist-inverted `--profile novel`), Full-GGUF metadata embedding, double-patch guard, `verify_cond_head_gguf()`, and Rank-1 F32 LoRA exporter. |
 | `head/extract_probe.py` | Public CLI for extracting Qwen4 `output_hc` `gr_read(R)` activations, training single-pass or Paired Loop-Invariant Ridge probes with outer Nested CV & acceptance gates, and exporting `.npz` bundles (`a_ja` + `h_sq_mean` + `h_ja_mean` + provenance). |
-| `head/probe_ja_v2_loop_inv.npz` | Track A probe (`37 KiB`): Paired `lp=1`/`lp=2` Loop-Invariant Probe + $v_j = \mathbb{E}[h_j^2]$ for standard Unsloth Qwen4-35B-A3B (`Nested-CV` AUROC `0.999980`). |
+| `head/probe_v061_stock_loop_inv.npz` | **NEW (`v0.6.1`)** `0.1.94 + BF16 PLE` Paired Loop-Invariant probe for standard Unsloth / UD3.5 (`Nested-CV` `lp1/lp2` AUROC `0.999980` / `0.999985`). |
+| `head/probe_v061_self_v2_u65_loop_inv.npz` & `probe_v061_sc117_self_v2_u65_loop_inv.npz` | **NEW (`v0.6.1`)** `0.1.94 + BF16 PLE` Paired Loop-Invariant probes for `Self Clean v2 u65` (Standard / `SC117`, `Nested-CV` AUROC `0.999982` / `0.999969`–`0.999979`). |
+| `head/probe_ja_v2_loop_inv.npz` | Track A probe (`37 KiB`): v0.5.0 Paired `lp=1`/`lp=2` Loop-Invariant Probe + $v_j = \mathbb{E}[h_j^2]$ for standard Unsloth Qwen4-35B-A3B (`Nested-CV` AUROC `0.999980`). |
 | `head/probe_ja_v2_heretic.npz` | Track B probe (`37 KiB`): Dedicated `Heretic-v2` probe + $v_j = \mathbb{E}[h_j^2]$ (`Nested-CV` AUROC `0.999946`). |
 | `head/probe_ja_v1.bin` & `head/calibration_ja_cond_v1.json` | Legacy v0.4.x `8 KiB` probe and 32-document Apache-2.0 calibration corpus. |
 | `head/patch_lm_head_ja.py` | Zero-dependency CLI strictly zeroing banned rows (`ja-strict` `53,492` / `ja-zh-only` / `--keep-*`) for Strata, `llama.cpp`, Ollama, LM Studio, with GGUF KV rebuilding and duplicate/double-patch guards. |
@@ -166,7 +246,7 @@ python merge/merge_lora_gguf.py \
 ### Run Unit Tests
 
 ```bash
-python -m unittest discover -s tests -v   # 46/46 PASS (requires numpy for merge/conditional/v050 tests)
+python -m unittest discover -s tests -v   # 49/49 PASS (requires numpy for merge/conditional/v050/v061 tests)
 ```
 
 ---

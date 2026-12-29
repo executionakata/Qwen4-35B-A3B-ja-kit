@@ -125,6 +125,64 @@ class TestBanListGenerator(unittest.TestCase):
         for j, tok in enumerate(must_keep, start=len(must_ban)):
             self.assertNotIn(j, banned, f"Japanese/protected word {tok!r} must NOT be banned")
 
+    def test_v061_zh_exact_tokens_bpe_collision_guards_and_jis1_safe_prefixes(self):
+        u2b = gbl.unicode_to_bytes_map()
+        b2u = {v: k for k, v in u2b.items()}
+        enc_b = lambda raw: "".join(b2u[b] for b in raw)
+        enc = lambda s: enc_b(s.encode("utf-8"))
+
+        # 1) All 24 v0.6.1 BPE-audited pure-ZH tokens must be banned; BPE-colliding & everyday JA kanji must NEVER be banned
+        must_ban_v061 = (
+            "嵌入式", "知其", "之中的", "醉了", "醉酒", "麻醉", "陶醉",
+            "的一些", "的一部分", "的一年里", "的一款",
+            "情况", "的情况", "情况下", "相当于", "理由是", "很久", "等待",
+            "正常的", "走了", "那些", "永不", "成了", "主角",
+        )
+        must_keep_v061 = ("列表", "点是", "恤", "版本", "功能", "挂", "醉", "熏", "嵌入", "之中", "会", "来", "国", "体", "状況", "麻酔", "陶酔")
+        entries = [(i, enc(tok), True) for i, tok in enumerate(must_ban_v061 + must_keep_v061)]
+        plan = gbl.build_ban_plan(
+            entries,
+            special_start=1000,
+            categories=gbl.resolve_ban_categories("ja-strict"),
+            zh_exact_phrases=set(gbl.STRICT_SAFE_ZH_EXACT_TOKENS),
+        )
+        banned = set(plan["banned_ids"])
+        for i, tok in enumerate(must_ban_v061):
+            self.assertIn(i, banned, f"v0.6.1 ZH token {tok!r} should be hard-banned")
+        for j, tok in enumerate(must_keep_v061, start=len(must_ban_v061)):
+            self.assertNotIn(j, banned, f"Protected JA/soft token {tok!r} must NOT be hard-banned")
+
+        # 2) Verify exact JIS X 0208 Level 1 kanji count (2,965) via stdlib euc_jp
+        jis1_count = sum(1 for cp in range(0x4E00, 0xA000) if gbl.is_jis_level1_kanji(chr(cp)))
+        self.assertEqual(jis1_count, 2965)
+        for ch in ("会", "来", "国", "体", "恋", "悪", "悩"):
+            self.assertTrue(gbl.is_jis_level1_kanji(ch), f"{ch} must be JIS Level 1")
+            self.assertEqual(gbl.classify_char(ch), "jis_han", f"{ch} must be jis_han")
+
+        # 3) collect_jis1_safe_cjk_2byte_prefixes: 0xE6 0x81 is selected ONLY when all its reachable JIS1 kanji
+        #    exist as standalone 1-char tokens, and fail-closed excluded when any JIS1 kanji is missing!
+        jis1_in_e681 = [
+            chr(((0xE6 & 0x0F) << 12) | ((0x81 & 0x3F) << 6) | (b2 & 0x3F))
+            for b2 in range(0x80, 0xC0)
+            if gbl.is_jis_level1_kanji(chr(((0xE6 & 0x0F) << 12) | ((0x81 & 0x3F) << 6) | (b2 & 0x3F)))
+        ]
+        self.assertGreater(len(jis1_in_e681), 0)
+        cats = gbl.resolve_ban_categories("ja-strict")
+
+        # Missing one JIS1 kanji -> fail-closed excluded
+        entries_missing = [(i, enc(ch), True) for i, ch in enumerate(jis1_in_e681[:-1])] + [
+            (99, enc_b(b"\xe6\x81"), True),
+        ]
+        res_missing = gbl.collect_jis1_safe_cjk_2byte_prefixes(entries_missing, special_start=500, categories=cats)
+        self.assertNotIn(99, res_missing)
+
+        # All JIS1 kanji present standalone -> 0xE6 0x81 (covers non-JIS 恻/恶/恼/恳) IS selected
+        entries_complete = [(i, enc(ch), True) for i, ch in enumerate(jis1_in_e681)] + [
+            (99, enc_b(b"\xe6\x81"), True),
+        ]
+        res_complete = gbl.collect_jis1_safe_cjk_2byte_prefixes(entries_complete, special_start=500, categories=cats)
+        self.assertEqual(res_complete, {99: "utf8_2b:e681"})
+
     def test_write_outputs_roundtrip(self):
         plan = {
             "total_vocab": 100,

@@ -267,6 +267,33 @@ STRICT_SAFE_ZH_EXACT_TOKENS: Tuple[str, ...] = (
     "背影",
     "人群",
     "没有",
+    # v0.6.1 BPE-audited multi-character Chinese-only JIS-kanji compounds (zero JA/BPE collision;
+    # excludes bare '列表' [BPE-collides in 行列表現/配列表/対照列表/陳列表], '点是' [原点是正],
+    # '恤' [撫恤], and '版本' [JA はんぽん] — those 4 are routed to conditional `zh_soft` instead):
+    "嵌入式",
+    "知其",
+    "之中的",
+    "醉了",
+    "醉酒",
+    "麻醉",
+    "陶醉",
+    "的一些",
+    "的一部分",
+    "的一年里",
+    "的一款",
+    "情况",
+    "的情况",
+    "情况下",
+    "相当于",
+    "理由是",
+    "很久",
+    "等待",
+    "正常的",
+    "走了",
+    "那些",
+    "永不",
+    "成了",
+    "主角",
 )
 
 
@@ -326,6 +353,21 @@ def is_jis_char(ch: str, *, include_jis2004: bool = False) -> bool:
         except UnicodeEncodeError:
             continue
     return False
+
+
+def is_jis_level1_kanji(ch: str) -> bool:
+    """Return True iff `ch` is one of the 2,965 JIS X 0208 Level 1 kanji (ku 16..46, ten 1..94; ku 47, ten 1..51)."""
+    if len(ch) != 1:
+        return False
+    try:
+        raw = ch.encode("euc_jp")
+    except UnicodeEncodeError:
+        return False
+    if len(raw) != 2:
+        return False
+    ku = raw[0] - 0xA0
+    ten = raw[1] - 0xA0
+    return (16 <= ku <= 46 and 1 <= ten <= 94) or (ku == 47 and 1 <= ten <= 51)
 
 
 def classify_char(ch: str, *, include_jis2004: bool = False) -> str:
@@ -764,6 +806,80 @@ def classify_incomplete_utf8_2byte_prefixes(
             soft_prefixes[tid] = hex_label
 
     return hard_prefixes, soft_prefixes
+
+
+def collect_jis1_safe_cjk_2byte_prefixes(
+    entries: Iterable[Tuple[int, str, object]],
+    *,
+    special_start: int,
+    special_ids: Set[int] | None = None,
+    categories: Set[str],
+    hard_ban_set: Set[int] | None = None,
+    allow_tokens: Set[str] | None = None,
+    include_jis2004: bool = False,
+) -> Dict[int, str]:
+    """Return unbanned 2-byte incomplete UTF-8 CJK prefixes (`0xE4..0xE9`, bare or space-prefixed)
+    that can synthesize at least one banned Hanzi byte-fallback character (e.g. `0xE6 0x81` -> `恻/恶/恼/恳`)
+    while having ZERO missing JIS X 0208 Level 1 kanji (all reachable JIS Level 1 kanji already exist as
+    standalone unbanned 1-char tokens in the vocabulary).
+
+    Fail-closed by construction: any prefix covering a JIS Level 1 kanji (or explicitly allowed char)
+    without a standalone 1-char token in `entries` is strictly excluded.
+    """
+    if "non_jis_han" not in categories and "jis2_simplified_variants" not in categories:
+        return {}
+
+    u2b = unicode_to_bytes_map()
+    explicit_special = special_ids or set()
+    hard_banned = hard_ban_set or set()
+    allow_set = allow_tokens or set()
+    entries_list = list(entries)
+
+    complete_single_chars: Set[str] = set()
+    for tid, tok_str, decode_mode in entries_list:
+        if tid >= special_start or tid in explicit_special or tid in hard_banned:
+            continue
+        txt, _ = decode_token_text(tok_str, decode_mode, u2b)
+        if txt is not None and len(txt) == 1:
+            if txt in allow_set or classify_char(txt, include_jis2004=include_jis2004) not in categories:
+                complete_single_chars.add(txt)
+
+    jis1_safe: Dict[int, str] = {}
+    for tid, tok_str, decode_mode in entries_list:
+        if tid >= special_start or tid in explicit_special or tid in hard_banned:
+            continue
+        txt, blen = decode_token_text(tok_str, decode_mode, u2b)
+        if txt is not None or blen not in (2, 3):
+            continue
+        raw = decode_token_raw_bytes(tok_str, decode_mode, u2b)
+        if raw is None or len(raw) != blen:
+            continue
+        if blen == 2:
+            b0, b1 = raw[0], raw[1]
+            prefix_tag = "utf8_2b"
+        elif blen == 3 and raw[0] == 0x20:
+            b0, b1 = raw[1], raw[2]
+            prefix_tag = "utf8_sp2b"
+        else:
+            continue
+        if not (0xE4 <= b0 <= 0xE9 and 0x80 <= b1 <= 0xBF):
+            continue
+
+        has_banned = False
+        missing_protected = False
+        for b2 in range(0x80, 0xC0):
+            cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            ch = chr(cp)
+            is_banned = (ch not in allow_set) and (classify_char(ch, include_jis2004=include_jis2004) in categories)
+            if is_banned:
+                has_banned = True
+            elif (is_jis_level1_kanji(ch) or ch in allow_set) and ch not in complete_single_chars:
+                missing_protected = True
+                break
+        if has_banned and not missing_protected:
+            jis1_safe[tid] = f"{prefix_tag}:{raw.hex()}"
+
+    return jis1_safe
 
 
 # Multi-letter ASCII prose token matcher for the optional `ja-novel` soft-penalty preset.

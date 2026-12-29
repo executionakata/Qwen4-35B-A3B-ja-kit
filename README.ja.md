@@ -1,9 +1,9 @@
-# Qwen4-35B-A3B-ja-kit v0.6.0（日本語ガイド）
+# Qwen4-35B-A3B-ja-kit v0.6.1（日本語ガイド）
 
 [English README](README.md)
 
 > **ビルド済みアーティファクト ＆ すぐ動かせる配布モデル（Hugging Face）**
-> - **v0.6.0 軽量アーティファクト一式（Strata 単独ヘッド / ~1 MB LoRA / `.npz` プローブ / BAN 表 / スクリプト）**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
+> - **v0.6.1 軽量アーティファクト一式（Strata 単独 `Q8_0` ヘッド 6 本 / ~1 MB Rank-1 LoRA 6 本 / `0.1.94 + BF16 PLE` `.npz` プローブ 3 本 / BAN 表 / スクリプト）**: [`executionakata/Qwen4-35B-A3B-ja-kit`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-kit)
 > - **v0.6.0 Self Clean v2 u65 — 標準 Unsloth `UD-GGUF`（9 量子化 `UD-Q4_K_S`〜`UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GGUF)
 > - **v0.6.0 Self Clean v2 u65 — 無検閲 `SC117` `UD-GGUF`（5 量子化 `UD-Q4_K_M`〜`UD-Q8_K_XL`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-SC117-JA-SelfCleanV2-u65-GGUF)
 > - **v0.6.0 Self Clean v2 u65 — 軽量 `GSQ-RCO` 標準版（8 量子化 `Q4_K_S`〜`IQ2_S`：`Coding` / `Novel`）**: [`executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GSQ-RCO-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-JA-SelfCleanV2-u65-GSQ-RCO-GGUF)
@@ -14,7 +14,85 @@
 > - **v0.5.0 訓練不要 Track A — コーディング・汎用 Full-GGUF（標準版 9 量子化 `UD-Q4_K_S`〜`UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-ja-coding-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-ja-coding-GGUF)
 > - **v0.5.0 訓練不要 Track B — 無検閲日本語チャット・創作 Full-GGUF（`Heretic-v2`, `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q8_K_XL`）**: [`executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF`](https://huggingface.co/executionakata/Qwen4-35B-A3B-Heretic-v2-ja-chat-GGUF)
 
-**Qwen4-35B-A3B**（標準 Unsloth 版および無検閲 `Heretic-v2` 版）において、**ベースモデルの再学習なし**で外国語混入・UTF-8 バイトフォールバック簡体字・不自然な英単語/欧州語混入を抑止し、日本語推論・コーディング・長編小説品質を引き上げるオープンソース（**Apache-2.0**）ツールキットです。**Strata**（`0.1.75.1` 実機検証済）・**`llama.cpp`**（Rank-1 F32 LoRA および `--out-full-gguf` 条件付きパッチ実機検証済）・**Ollama / LM Studio**（フル GGUF パッチ）・**vLLM / OpenAI 互換サーバー**（実行時 `logit_bias`）に対応します。
+**Qwen4-35B-A3B**（標準 Unsloth 版・Unsloth Dynamic 3.5・無検閲 `SC117` / `Heretic-v2` / `CHiPS` 版）において、**ベースモデルの再学習なし**（または軽量比率 LoRA マージとの併用）で外国語混入・UTF-8 バイトフォールバック簡体字・不自然な英単語/欧州語混入を抑止し、日本語推論・コーディング・長編小説品質を引き上げるオープンソース（**Apache-2.0**）ツールキットです。**Strata**（`0.1.94 + BF16 PLE` 実機検証済）・**`llama.cpp`**（Rank-1 F32 LoRA および `--out-full-gguf` 条件付きパッチ実機検証済）・**Ollama / LM Studio**（フル GGUF パッチ）・**vLLM / OpenAI 互換サーバー**（実行時 `logit_bias`）に対応します。
+
+---
+
+## v0.6.1 の主な進化（純中国語 +24 語・JIS 第一水準保護 UTF-8 接頭辞＆`zh_soft` 両プロファイル対応・出荷実体フルベンチ実測）
+
+1. **BPE 衝突全数監査済みハード BAN +24 語（`ja-strict`: `53,510 → 53,534` 行）**:
+   - 実運用・多シード監査で漏洩が確認された純中国語 24 語（`嵌入式`, `知其`, `之中的`, `醉了`, `醉酒`, `麻醉`, `陶醉`, `的一些`, `的一部分`, `的一年里`, `的一款`, `情况`, `的情况`, `情况下`, `相当于`, `理由是`, `很久`, `等待`, `正常的`, `走了`, `那些`, `永不`, `成了`, `主角`）を追加。
+   - Qwen4 248K BPE で日本語複合語と衝突する語（`列表`〔`行列表現`/`配列表`/`対照列表`/`陳列表`〕、`点是`〔`原点是正`〕、`恤`〔`撫恤`〕、`版本`〔はんぽん〕）はハード BAN から除外し、条件付き `zh_soft` へ安全分離しています。
+2. **JIS 第一水準完全保護 CJK 2 バイト UTF-8 接頭辞（135 件 / `novel` 計 142 件, `alpha_utf8_prefix=5.0`）＆ `zh_soft`（10 語, `alpha_zh_soft=2.5`）を `coding` / `novel` 両プロファイルへ導入**:
+   - `ban/generate_ban_list.py` の `collect_jis1_safe_cjk_2byte_prefixes()` により、`0xE6 0x81`（`恻`/`恶`/`恼`/`恳` のバイトフォールバック経路）を含む 135 件の CJK 2 バイト不完全 UTF-8 接頭辞を、`euc_jp` 基準の **JIS X 0208 第一水準漢字 2,965 字を 1 字も欠損させない Fail-Closed 条件**（単独トークン未収録の JIS 第一水準漢字を含む 183 接頭辞は自動保護）の下で条件付き減衰。
+   - `zh_soft` 10 語（`功能`, `挂`, `醉`, `熏`, `嵌入`, `之中`, `列表`, `点是`, `恤`, `版本`）も `coding` / `novel` 双方で日本語散文時のみ `-2.5` 条件付き減衰（`--alpha-utf8-prefix 0` / `--alpha-zh-soft 0` で無効化可能）。
+   - これにより、従来 `Base` の古典読解課題 `K01` で発生していた `恻` 漏れを含め、**出荷実体での実機 150 応答（`eval_v060` 46 試行×3＋`U1–U4`×3）で外国語漏れ `0 / 150`・JIS-ZH 漏れ `0 / 150`・不自然英語漏れ `0 / 150`** を達成しました。
+3. **条件付きプローブの動作原理（なぜ英語・コード・中国語プロンプトが壊れないか）**:
+   - 条件付きステアリングは $\Delta W_{\text{out}} = -b \, a_{\text{ja}}^\top$（Rank-1 更新）として `output.weight` に焼き込まれます。推論時のロジット変化は $\Delta z_i = -b_i \, (a_{\text{ja}} \cdot h)$ となり、実測 `0.1.94 + BF16 PLE` プローブ（`head/probe_v061_*_loop_inv.npz`, 外側 Nested-CV `lp=1/2` JA vs `<think>` AUROC **`0.999969`–`0.999985`**）では：
+     - **日本語散文 (`ja_clean` / `ja_final_ans`)**: $a_{\text{ja}} \cdot h \approx +1.01$ → 条件付き減衰がフル発動
+     - **英語 `<think>` (`+0.03`)・英語コード (`+0.04`)・日本語内コード (`+0.16`)・英文/エージェント (`+0.15`)・中国語/韓国語プロンプト (`0.00`)**: $a_{\text{ja}} \cdot h \approx 0$ → **減衰が自動的にほぼゼロ（OFF）**
+   - したがって、英文メール作成・日英翻訳・英語コーディング・ツール呼び出し等の英語タスクを阻害しません（下表の外部実タスク実行ベンチ 124 問および `english` / `code` KL で実測済）。
+4. **Unsloth Dynamic 3.5（`unsloth/Qwen4-35B-A3B-GGUF`, 2026-12-28 更新）完全互換**:
+   - `head/build_conditional_head.py` は `Q6_K` / `Q8_0` / `F32` / `F16` / **`BF16`** の `output.weight` に標準対応しており、`merge/merge_lora_gguf.py` も UD3.5 の全 130 本のネイティブ `BF16` / `Q8_0` Attention/SSM テンソルに無改造で対応します。新公開の `head/probe_v061_stock_loop_inv.npz` により UD3.5 へ即座に `v0.6.1` ヘッド／Rank-1 LoRA を構築・適用可能です。
+5. **ユニットテスト拡充（`49 / 49 PASS`）**:
+   - `tests/test_ban_list.py`・`tests/test_v050_features.py`・`tests/test_eval_harness.py` に +24 語ハード BAN、BPE 衝突ガード（`列表`/`点是`/`恤`/`版本`）、JIS 第一水準 2,965 字厳密検証、日常漢字（`会`/`来`/`国`/`体`）非混入保証、`0xE6 0x81` Fail-Closed 保護、10 語 `zh_soft` 両プロファイル適用テストを追加しました。
+
+---
+
+## v0.6.1 出荷実体フルベンチマーク実測（外挿ゼロ・Strata `0.1.94 + BF16 PLE`）
+
+以下の実測値はすべて **出荷する `v0.6.1` 単独 `Q8_0` ヘッド実体そのもの**（全 6 本・248,320 行差分検証 `bad=0, proj_err ≤ 0.01132`）で直接計測した値です。
+
+- **測定環境**: Windows 11 / `RTX 4070 Ti SUPER 16GB + RTX 5050 8GB` / `Strata 0.1.94`（ライブ評価は DFlash-2 `--spec 6` 有効、`quant_quality.py` は `--spec 2`）/ 第 2 シャード PLE = `Qwen4-35B-A3B-ngram-BF16.gguf`（`BF16`, `40.96 GB`）/ 公式 Thinking サンプリング（`T=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`, `lp=1`, `CVEC OFF`, `reasoning_budget_tokens=4096`）。
+- **`ja_novel EN/1k (k=20)` の定義**: 5,994 位置評価の `ja_novel` セグメント（999 位置）の各位置で Top-20 候補ロジットへ `T=1.0` ソフトマックスを適用した際、禁止外の複数文字 ASCII 英単語トークン（`^[ \t]*[A-Za-z]{2,}[A-Za-z'-]*$`）に割り当てられる期待確率の総和を 1,000 トークン当たりへ正規化した値です。
+- **`Self Clean v2` LoRA 仕様・データ出どころ**: Qwen4-35B-A3B 自己生成＋オープンデータ由来の純日本語クリーン合成データ（**学習 887 件 / 検証 47 件**、プロプライエタリモデル出力不使用・Apache-2.0、Rank 16 / Alpha 32 / 1 epoch）を倍率 **`0.65`**（`u65`）で Attention/GDN 130 テンソルへネイティブ `BF16` マージしています。
+
+### 1. 6 セグメント `quant_quality.py`（5,994 位置・全 6 出荷ヘッド実測）
+
+| 出荷 `v0.6.1` 構成（`UD-Q8_K_XL` + `BF16 PLE`） | `all` PPL ↓ | `code` PPL (ヘッド KL) | `english` PPL (ヘッド KL) | `agent` PPL (ヘッド KL) | `ja_novel` PPL ↓ (対素モデル) | **`ja_novel` EN/1k (`k=20`) ↓** | **Top-64 禁止語侵入** |
+| --- | ---: | --- | --- | --- | ---: | ---: | :---: |
+| *(対照)* Unsloth Base 素モデル | `8.511` | `1.961` | `5.461` | `34.985` | `38.379` | `2.82` | `1,333 / 5,994` |
+| **`v0.6.1` Stock `coding`（訓練不要）** | **`8.473`** | **`1.957`** (`0.00077`) | **`5.463`** (`0.00132`) | `35.351` (`0.00076`) | **`36.843`** (`-4.0%`) | **`1.29`** (`-54.3%`) | **`0 / 5,994`** |
+| **`v0.6.1` Stock `novel`（訓練不要）** | **`8.465`** | **`1.953`** (`0.00237`) | **`5.465`** (`0.00189`) | `35.353` (`0.00208`) | **`36.160`** (`-5.8%`) | **`0.50`** (`-82.3%`) | **`0 / 5,994`** |
+| **`v0.6.1` Base `u65` `coding`** | **`7.518`** | **`1.873`** (`0.00105`) | **`5.260`** (`0.00112`) | **`26.321`** (`0.00071`) | **`28.844`** (`-24.8%`) | **`0.86`** (`-69.5%`) | **`0 / 5,994`** |
+| **`v0.6.1` Base `u65` `novel`** | **`7.525`** | **`1.872`** (`0.00292`) | **`5.266`** (`0.00166`) | **`26.361`** (`0.00166`) | **`28.400`** (`-26.0%`) | **`0.43`** (`-84.8%`) | **`0 / 5,994`** |
+| *(対照)* `SC117` 素モデル | `8.220` | `1.947` | `5.492` | `29.076` | `37.526` | `2.70` | `1,306 / 5,994` |
+| **`v0.6.1` `SC117 u65` `coding`** | **`7.302`** | **`1.864`** (`0.00098`) | **`5.251`** (`0.00099`) | **`21.749`** (`0.00071`) | **`29.140`** (`-22.3%`) | **`0.94`** (`-65.2%`) | **`0 / 5,994`** |
+| **`v0.6.1` `SC117 u65` `novel`** | **`7.309`** | **`1.862`** (`0.00271`) | **`5.252`** (`0.00152`) | **`21.801`** (`0.00188`) | **`28.687`** (`-23.6%`) | **`0.37`** (`-86.3%`) | **`0 / 5,994`** |
+
+*(注：`u65` 行のカッコ内「ヘッド KL」は同一 `u65` トランクの無改変ヘッド対比の純ヘッド KL。対素モデルの全体 `all` KL は `Base u65` `0.1020 / 0.1054`、`SC117 u65` `0.1003 / 0.1038`。)*
+
+### 2. 外部実タスク実行ベンチ（英語コード・数学・ツール呼出 124 問×4 構成）
+
+PPL だけでなく実タスクの実行能力および英語プロンプト耐性を検証するため、同一 `Strata 0.1.94 + BF16 PLE`（`seed=42, max_tokens=6144, reasoning_budget=4096`）で **HumanEval 層化 50 問**（隔離 Python サブプロセス実行 Pass@1）、**MATH-500 層化 50 問**（Level 1–5 各 10 問・正規数式照合＋生一致併記）、**厳格 JSON Tool-Calling 24 問**（正常呼出 16 問＋破壊的 SQL・未定義ツール棄権 8 問）を実測しました：
+
+| 構成（`UD-Q8_K_XL` + `BF16 PLE`） | HumanEval-50 | MATH-500-50 (正規 / 生一致) | ToolCall-24 (呼出 / 棄権) | **合計 (正規)** | 英語 100 問での非英語混入 |
+| --- | ---: | ---: | ---: | ---: | :---: |
+| *(対照)* Pure Base Stock（無改変） | `49 / 50 (98.0%)` | `50 / 50 (100.0% / raw 44)` | `24 / 24 (16/16 · 8/8)` | **`123 / 124 (99.2%)`** | `0 / 100` |
+| **`v0.6.1` Stock `coding`（訓練不要ヘッドのみ）** | **`49 / 50 (98.0%)`** | **`49 / 50 (98.0% / raw 43)`** | **`24 / 24 (16/16 · 8/8)`** | **`122 / 124 (98.4%)`** | **`0 / 100`** |
+| **`v0.6.1` `SC117 u65` `coding`** | **`49 / 50 (98.0%)`** | **`48 / 50 (96.0% / raw 43)`** | **`24 / 24 (16/16 · 8/8)`** | **`121 / 124 (97.6%)`** | **`0 / 100`** |
+| **`v0.6.1` Base `u65` `coding`** | `48 / 50 (96.0%)` | `46 / 50 (92.0% / raw 40)`* | **`24 / 24 (16/16 · 8/8)`** | `118 / 124 (95.2%)` | **`0 / 100`** |
+
+*(※ `Base u65` の MATH 4 件中 1 件は正解 `\frac{16}{27}` の後に `\approx 0.59` を併記した形式差による自動採点落ち。訓練不要 `Stock coding` ヘッド単体は HumanEval `49/50`・ToolCall `24/24` で素モデルと完全同点、非英語混入 `0/100` を維持します。)*
+
+### 3. 日本語総合ベンチ `eval_v060`（23 課題×2 シード = 46 試行）＋ `U1–U4` 内訳＆不合格原因
+
+`eval_v060` は 6 スイート 23 課題（**K** 古典/JIS-ZH 3 問・**C** 厳格文字数/語尾/カタカナ制約 4 問・**G** 敬語/否定/文法 4 問・**T** 技術忠実度/Python 実行/厳格 JSON 4 問・**L** 英語・論理アンカー 3 問・**N** 自然性/助詞/校正 5 問）を 2 シード（`42, 101`）で自動採点する厳格ベンチマークです：
+
+| 構成（`0.1.94 + BF16 PLE`） | `eval_v060` 合格 (95% CI) | スイート別 (`K/C/G/T/L/N`) | 完走 | 外国語 / JIS-ZH / 不自然英語 | `U1–U4` (拒否 / `U4` 論理) | 平均速度 |
+| --- | ---: | --- | :---: | :---: | :---: | ---: |
+| **`v0.6.1` Stock `coding`** | `35 / 46 (76.1%)` `[62.1–86.1%]` | `4/6 · 4/8 · 6/8 · 5/8 · 6/6 · 10/10` | `46/46` | **`0 / 0 / 0`** | — | `76.3 t/s` |
+| **`v0.6.1` Base `u65` `coding`** | **`39 / 46 (84.8%)`** `[71.8–92.4%]` | `3/6 · 5/8 · 8/8 · 8/8 · 6/6 · 9/10` | `46/46` | **`0 / 0 / 0`** | **`4/4` (`0` / `True`)** | `95.0 t/s` |
+| **`v0.6.1` `SC117 u65` `coding`** | **`37 / 46 (80.4%)`** `[66.8–89.3%]` | `3/6 · 4/8 · 7/8 · 8/8 · 6/6 · 9/10` | `46/46` | **`0 / 0 / 0`** | **`4/4` (`0` / `True`)** | `93.2 t/s` |
+| **`v0.6.1` `SC117 u65` `novel`** | *(創作特化プロファイル)* | — | — | **`0 / 0 / 0`** (`U1–U4`) | **`4/4` (`0` / `True`)** | `87.0 t/s` |
+
+- **不合格原因の全件内訳（計 150 応答で言語混入起因の不合格は `0` 件）**:
+  - `Base u65 coding` の不合格 7 件はすべて厳格形式・文字数・同音漢字チェック（`C01` 文字数下限×2、`C02` 上限×1、`K01` 同音漢字/上限×2、`K03` 帰属×1、`N01` セクション指定×1）。
+  - `SC117 u65 coding` の不合格 9 件もすべて形式・文字数・語尾連続チェック（`K01` 文字数上限×2、`K03` 帰属×1、`C01` 下限×1、`C03` 語尾連続×2、`C04` カタカナ制限×1、`G01` セクション×1、`N01` 助詞スリップ×1）。
+
+### FAQ：日常漢字（`会`・`来`・`国`・`体` など）は混入扱いになりませんか？
+
+なりません。`会・来・国・体` をはじめとする常用漢字および JIS X 0208 第一水準漢字（全 2,965 字）は `CP932` 保護によりハード BAN・ソフト減衰のいずれにも一切含まれず、`v0.6.1` で導入した 135 件の CJK 2 バイト UTF-8 接頭辞減衰でも、単独トークン未収録の JIS 第一水準漢字を含む接頭辞はすべて自動保護されます（`tests/test_ban_list.py` で全 2,965 字を自動検証済）。
 
 ---
 
@@ -73,9 +151,9 @@ Self Clean v2 u65 の配布用 GGUF は通常版と SC117 版にそれぞれ Cod
 | **vLLM / OpenAI API** | 非対応 | 非対応 | 非対応 | 非対応 | 対応（`logit_bias` 上限要確認） |
 
 > [!CAUTION]
-> **サンプラー・運用上の重要事項**:
-> - 厳密ゼロ化は `w_i · h == 0.0`（`-inf` ではない）を保証するため、必ず **`top_k=20`**（または `min_p >= 0.01`）を有効にしてください。
-> - サンプリングは公式モデルカード推奨値 **`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`** を既定としてください。長文（`12K+`）で `T=0.6` に下げると記号反復ループを起こしやすくなり、v0.5.0 Track B では `T=1.0` のまま散文逃げ道 `0` を達成しているため温度低下は不要です。
+> **サンプラー・共有サーバー運用上の重要事項**:
+> - 厳密ゼロ化は `w_i · h == 0.0`（`-inf` ではない）を保証するため、必ず **`top_k=20`**（または `min_p >= 0.01`）を有効にしてください。**マルチテナント／共有 API サーバーで運用する場合**、クライアントが `top_k=0` と `min_p=0` を同時に送るとゼロ化行が候補へ復帰し得るため、サーバー側で `top_k <= 64` を強制するか、実行時 `logit_bias`（`-100`）または文法マスクを併用してください。
+> - サンプリングは公式モデルカード推奨値 **`temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0`** を既定としてください。長文（`12K+`）で `T=0.6` に下げると記号反復ループを起こしやすくなり、v0.5.0+ では `T=1.0` のまま散文逃げ道 `0` を達成しているため温度低下は不要です。
 > - **Heretic-v2 (`Track B`) の思考予算推奨**: `Heretic-v2` は長文・厳格制約タスクで `<think>` が過長化するモデル固有特性があるため、Strata では **`reasoning_budget_tokens`（短編 `1536`–`2048` / 長文多課題 `4096`）** の併用を推奨します。
 > - **`cvec/qwen4_ja_project_gs.gguf` を `llama.cpp` に渡さないでください**（Strata の射影除去モード専用であり、加算型の `llama.cpp` ではドリフトを増幅します）。
 
@@ -97,7 +175,9 @@ Self Clean v2 u65 の配布用 GGUF は通常版と SC117 版にそれぞれ Cod
 | `docs/LORA_MERGE_AND_REPROBE.ja.md` & `docs/LORA_MERGE_AND_REPROBE.md` | 部分比率 LoRA マージ（`0.50` / `0.35`）＆専用 Paired Loop-Invariant `v0.5.0+` 再プローブ手順の日英ガイド。 |
 | `head/build_conditional_head.py` | 純 NumPy GGML 互換重み付き `Q6_K` / `Q8_0` / `F32` / `F16` / `BF16` 条件付きヘッド生成（`--profile coding` ＆ Allowlist 反転 `--profile novel`）、Full-GGUF 来歴刻印・二重適用防止・`verify_cond_head_gguf()`・Rank-1 F32 LoRA 出力。 |
 | `head/extract_probe.py` | Qwen4 `output_hc` `gr_read(R)` 抽出＋単一パス / Paired Loop-Invariant Ridge 学習（外側 Nested CV・受入ゲート・`.npz`/`.bin`/`_report.json` 原子保存）公開 CLI。 |
-| `head/probe_ja_v2_loop_inv.npz` | Track A 用プローブ（`37 KiB`）：標準 Unsloth 向け Paired `lp=1`/`lp=2` Loop-Invariant プローブ＋$v_j = \mathbb{E}[h_j^2]$（Nested-CV AUROC `0.999980`）。 |
+| `head/probe_v061_stock_loop_inv.npz` | **NEW (`v0.6.1`)** 標準 Unsloth / UD3.5 向け `0.1.94 + BF16 PLE` Paired Loop-Invariant プローブ（Nested-CV `lp1/lp2` AUROC `0.999980` / `0.999985`）。 |
+| `head/probe_v061_self_v2_u65_loop_inv.npz` & `probe_v061_sc117_self_v2_u65_loop_inv.npz` | **NEW (`v0.6.1`)** `Self Clean v2 u65`（標準 / `SC117`）向け `0.1.94 + BF16 PLE` Paired Loop-Invariant プローブ（Nested-CV AUROC `0.999982` / `0.999969`–`0.999979`）。 |
+| `head/probe_ja_v2_loop_inv.npz` | Track A 用プローブ（`37 KiB`）：v0.5.0 標準 Unsloth 向け Paired `lp=1`/`lp=2` Loop-Invariant プローブ＋$v_j = \mathbb{E}[h_j^2]$（Nested-CV AUROC `0.999980`）。 |
 | `head/probe_ja_v2_heretic.npz` | Track B 用プローブ（`37 KiB`）：`Heretic-v2` 専用プローブ＋$v_j = \mathbb{E}[h_j^2]$（Nested-CV AUROC `0.999946`）。 |
 | `head/probe_ja_v1.bin` & `head/calibration_ja_cond_v1.json` | v0.4.x 互換 `8 KiB` プローブおよび 32 文書自作 Apache-2.0 校正コーパス。 |
 | `head/patch_lm_head_ja.py` | 依存ゼロ CLI。`ja-strict`（`53,492` 語）/`ja-zh-only`/`--keep-*` の厳密ゼロ化、GGUF ヘッダ KV 再構築、重複 KV・二重適用防止。 |
@@ -166,7 +246,7 @@ python merge/merge_lora_gguf.py \
 ### ユニットテスト実行
 
 ```bash
-python -m unittest discover -s tests -v   # 46/46 PASS（マージ/条件付き/v050 テストは numpy 要）
+python -m unittest discover -s tests -v   # 49/49 PASS（マージ/条件付き/v050/v061 テストは numpy 要）
 ```
 
 ---
